@@ -4,43 +4,74 @@ const DEFAULT_API_BASE_URL =
     : "https://devdna.onrender.com";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+const responseCache = new Map();
+const inFlight = new Map();
 
+function cacheDuration(pathname) {
+  if (/\/branches(?:\?|$)/.test(pathname)) return 30 * 60_000;
+  if (/\/contents|\/architecture/.test(pathname)) return 60 * 60_000;
+  if (/\/preview/.test(pathname)) return 15 * 60_000;
+  return 15 * 60_000;
+}
+function markStale(payload) {
+  if (payload && typeof payload === "object") Object.defineProperty(payload, "__devdnaStale", { value: true, enumerable: false });
+  return payload;
+}
+function cachePayload(key, payload, duration) { responseCache.set(key, { payload, freshUntil: Date.now() + duration, staleUntil: Date.now() + duration * 4 }); }
+
+export const repositoryDownloadUrl = (owner, repo, kind, parameters = {}) =>
+  `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/download${kind ? `/${kind}` : ""}${queryString(parameters)}`;
+
+async function requestApi(pathname, { signal, force = false } = {}) {
+  const key = pathname;
+  const cached = responseCache.get(key);
+  if (!force && cached?.freshUntil > Date.now()) return cached.payload;
+  if (!force && inFlight.has(key)) return inFlight.get(key);
+
+  const timeoutController = new AbortController();
+  const timeout = window.setTimeout(() => timeoutController.abort(), 15_000);
+  const requestSignal = signal && typeof AbortSignal.any === "function"
+    ? AbortSignal.any([signal, timeoutController.signal])
+    : timeoutController.signal;
+  const request = fetch(`${API_BASE_URL}${pathname}`, { signal: requestSignal })
+    .then(async (response) => {
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const error = new Error(payload?.message || "Request failed");
+        error.response = { status: response.status, data: payload };
+        error.retryAt = payload?.retryAt || "";
+        throw error;
+      }
+      cachePayload(key, payload, cacheDuration(pathname));
+      return payload;
+    })
+    .catch((error) => {
+      // Stale data keeps navigation usable while the backend is waiting for a
+      // GitHub reset; it is explicitly marked for consumers that display it.
+      if (!force && cached?.staleUntil > Date.now() && error.name !== "AbortError") return markStale(cached.payload);
+      if (error.name === "AbortError" && timeoutController.signal.aborted) throw new Error("The backend request timed out. Please try again.");
+      throw error;
+    })
+    .finally(() => { window.clearTimeout(timeout); inFlight.delete(key); });
+  inFlight.set(key, request);
+  return request;
+}
+
+function queryString(parameters) {
+  const query = new URLSearchParams(Object.entries(parameters).filter(([, value]) => value !== undefined && value !== null && value !== ""));
+  return query.size ? `?${query.toString()}` : "";
+}
+
+export function isStaleResponse(value) { return Boolean(value?.__devdnaStale); }
+export function clearGitHubClientCache(prefix = "") { [...responseCache.keys()].filter((key) => key.startsWith(prefix)).forEach((key) => responseCache.delete(key)); }
 export function mapProfileToCard(profile) {
-  return {
-    avatar: profile?.avatar_url || "",
-    name: profile?.name || profile?.login || "Unknown Developer",
-    username: profile?.login || "",
-    bio: profile?.bio || "No bio available for this GitHub profile.",
-    repos: Number(profile?.repoCount || 0),
-    followers: Number(profile?.followers || 0),
-    following: Number(profile?.following || 0),
-    topSkill: profile?.topSkill || "Unknown",
-    engineeringDNA: profile?.dna || "Full Stack Developer",
-    topLanguages: Array.isArray(profile?.topLanguages) ? profile.topLanguages : [],
-    activityScore: Number(profile?.activityScore || 0),
-  };
+  return { avatar: profile?.avatar_url || "", name: profile?.name || profile?.login || "Unknown Developer", username: profile?.login || "", profileUrl: profile?.html_url || "", bio: profile?.bio || "No bio available for this GitHub profile.", repos: Number(profile?.repoCount || 0), followers: Number(profile?.followers || 0), following: Number(profile?.following || 0), topSkill: profile?.topSkill || "Unknown", engineeringDNA: profile?.dna || "Full Stack Developer", topLanguages: Array.isArray(profile?.topLanguages) ? profile.topLanguages : [], activityScore: Number(profile?.activityScore || 0), cacheStale: Boolean(profile?.cache?.stale) };
 }
-
-export async function fetchProfile(username) {
-  const cleanUsername = String(username || "").trim();
-
-  if (!cleanUsername) {
-    throw new Error("Username is required");
-  }
-
-  const response = await fetch(`${API_BASE_URL}/api/users/${encodeURIComponent(cleanUsername)}`);
-
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const error = new Error(payload?.message || "Failed to fetch profile");
-    error.response = { status: response.status, data: payload };
-    throw error;
-  }
-
-  return response.json();
-}
-
-export async function fetchProfileCard(username) {
-  const profile = await fetchProfile(username);
-  return mapProfileToCard(profile);
-}
+export async function fetchProfile(username, options) { const cleanUsername = String(username || "").trim(); if (!cleanUsername) throw new Error("Username is required"); return requestApi(`/api/users/${encodeURIComponent(cleanUsername)}`, options); }
+export async function fetchProfileCard(username, options) { return mapProfileToCard(await fetchProfile(username, options)); }
+export async function fetchRepositories(username, options) { const payload = await requestApi(`/api/users/${encodeURIComponent(String(username || "").trim())}/repos`, options); return Array.isArray(payload?.repositories) ? payload.repositories : []; }
+export async function fetchRepository(owner, repo, options) { const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, options); return { ...payload.repository, cacheStale: Boolean(payload?.cache?.stale) }; }
+export async function fetchBranches(owner, repo, options) { const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`, options); return Array.isArray(payload?.branches) ? payload.branches : []; }
+export function fetchRepositoryContents(owner, repo, path = "", branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${queryString({ path, branch })}`, options); }
+export function fetchRepositoryArchitecture(owner, repo, branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/architecture${queryString({ branch })}`, options); }
+export function fetchComponentPreview(owner, repo, { path, branch = "", exportName = "", component = "", mode = "" } = {}, options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/preview${queryString({ path, branch, export: exportName, component, mode })}`, options); }

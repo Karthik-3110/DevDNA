@@ -1,0 +1,1016 @@
+import "@xyflow/react/dist/style.css";
+import { Background, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
+import {
+  AlertTriangle, ArrowLeft, CheckCircle2, CircleDot, Crosshair, Database, Download, FileCode2,
+  GitBranch, Globe2, LayoutDashboard, Layers, Maximize2, Minus, Network, Play, Plus, RefreshCw,
+  Search, ServerCog, ShieldCheck, Sparkles, UserRound, X, Zap,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchRepositoryArchitecture } from "../lib/githubApi";
+import { getProfileErrorMessage } from "../lib/profileErrors";
+
+/* =========================================================================
+   DevDNA Architecture — two primary views:
+     • System View     → minimal, "how does this repo work?"
+     • Dependency View → powerful developer investigation tool
+   The backend (dependencyView) precomputes fan-in/out, impact radius,
+   coupling, semantic edge labels, cycles and high-impact ranking; this
+   component focuses / filters / lays that data out.
+   ========================================================================= */
+
+const MAX_GRAPH_NODES = 60;
+const MAX_ROW = 14;
+
+const COLORS = {
+  user: "#60a5fa", frontend: "#2563eb", api: "#3b82f6", backend: "#10284b", controller: "#1e40af",
+  service: "#4338ca", logic: "#4338ca", database: "#3730a3", model: "#3730a3", external: "#60a5fa",
+  routes: "#3b82f6", utility: "#64748b", file: "#64748b", folder: "#2563eb", feature: "#1e40af",
+  infrastructure: "#10284b", security: "#1e40af", ai: "#4338ca", response: "#2563eb", application: "#2563eb",
+  symbol: "#6366f1", module: "#2563eb",
+};
+const ICONS = {
+  user: UserRound, frontend: LayoutDashboard, api: Network, backend: ServerCog, controller: ServerCog,
+  service: Sparkles, logic: Sparkles, database: Database, model: Database, external: Globe2, routes: Network,
+  utility: FileCode2, file: FileCode2, folder: FileCode2, feature: LayoutDashboard, infrastructure: ServerCog,
+  security: ShieldCheck, ai: Sparkles, application: LayoutDashboard, symbol: Zap, module: Layers,
+};
+
+// Map a detected file role to a color/icon "type".
+function roleType(role = "", layer = "") {
+  const value = role.toLowerCase();
+  if (/route/.test(value)) return "routes";
+  if (/controller/.test(value)) return "controller";
+  if (/service/.test(value)) return "service";
+  if (/model|schema|entit/.test(value)) return "model";
+  if (/component/.test(value)) return "frontend";
+  if (/page|view/.test(value)) return "frontend";
+  if (/config/.test(value)) return "utility";
+  if (/utility|helper|lib/.test(value)) return "utility";
+  if (/entry/.test(value)) return "backend";
+  return layer || "file";
+}
+
+const RADIUS_STYLE = {
+  Critical: "bg-indigo-100 text-indigo-800 border-indigo-200",
+  High: "bg-blue-100 text-blue-800 border-blue-200",
+  Medium: "bg-sky-50 text-sky-700 border-sky-200",
+  Low: "bg-slate-100 text-slate-600 border-slate-200",
+};
+const SEVERITY_STYLE = { High: "text-blue-800", Medium: "text-blue-600", Low: "text-slate-500" };
+
+const cleanId = (value) => String(value).replace(/[^a-zA-Z0-9_-]/g, "-");
+
+/* ---------------------------- Graph node ---------------------------- */
+function FlowNode({ data }) {
+  const type = data.nodeType || data.type || "file";
+  const Icon = ICONS[type] || FileCode2;
+  const color = COLORS[type] || COLORS.file;
+  return (
+    <div
+      className={`w-[188px] rounded-xl border bg-white px-3 py-2.5 shadow-sm transition-all duration-150 ${
+        data.muted ? "opacity-30" : ""
+      } ${
+        data.emphasis
+          ? "border-blue-600 shadow-[0_10px_26px_rgba(37,99,235,.22)] ring-2 ring-blue-200"
+          : "border-slate-200 hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md"
+      }`}
+    >
+      <Handle type="target" position={Position.Top} className="!h-1.5 !w-1.5 !border-0" style={{ background: color }} />
+      <div className="flex items-start gap-2">
+        <Icon size={15} className="mt-0.5 shrink-0" style={{ color }} />
+        <div className="min-w-0">
+          <p className="truncate text-xs font-extrabold text-slate-800">{data.label}</p>
+          <p className="mt-0.5 truncate text-[10px] font-medium text-slate-500">{data.sub || data.role || type}</p>
+          {data.badge ? (
+            <span className={`mt-1 inline-block rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${RADIUS_STYLE[data.badge] || RADIUS_STYLE.Low}`}>
+              {data.badge}
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <Handle type="source" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0" style={{ background: color }} />
+    </div>
+  );
+}
+const nodeTypes = { flow: FlowNode };
+
+/* --------------------------- SVG / exports --------------------------- */
+function graphSvg(nodes, edges) {
+  const width = Math.max(850, ...nodes.map((n) => n.position.x + 260));
+  const minX = Math.min(0, ...nodes.map((n) => n.position.x));
+  const height = Math.max(480, ...nodes.map((n) => n.position.y + 120));
+  const shift = minX < 0 ? -minX + 40 : 0;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const esc = (v) => String(v || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const paths = edges.map((e) => {
+    const s = byId.get(e.source); const t = byId.get(e.target);
+    return s && t ? `<path d="M ${s.position.x + shift + 94} ${s.position.y + 60} L ${t.position.x + shift + 94} ${t.position.y}" stroke="#94a3b8" fill="none" stroke-width="1.5" marker-end="url(#a)"/>` : "";
+  }).join("");
+  const cards = nodes.map((n) => `<g><rect x="${n.position.x + shift}" y="${n.position.y}" width="188" height="60" rx="12" fill="#fff" stroke="${COLORS[n.data.nodeType || n.data.type] || COLORS.file}"/><text x="${n.position.x + shift + 12}" y="${n.position.y + 26}" font-family="Arial" font-weight="700" font-size="12" fill="#1e293b">${esc(n.data.label)}</text><text x="${n.position.x + shift + 12}" y="${n.position.y + 44}" font-family="Arial" font-size="10" fill="#64748b">${esc(n.data.sub || n.data.role || "")}</text></g>`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width + shift}" height="${height}" viewBox="0 0 ${width + shift} ${height}"><defs><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#94a3b8"/></marker></defs><rect width="100%" height="100%" fill="#f8fafc"/>${paths}${cards}</svg>`;
+}
+function download(name, body, type) {
+  const url = URL.createObjectURL(new Blob([body], { type }));
+  const link = document.createElement("a");
+  link.href = url; link.download = name; link.click();
+  URL.revokeObjectURL(url);
+}
+
+/* ----------------------- ReactFlow graph shell ----------------------- */
+function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, emptyMessage, ariaLabel, height = "h-[560px]" }) {
+  const [nodes, setNodes, onNodesChange] = useNodesState([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+  const [instance, setInstance] = useState(null);
+  const [hover, setHover] = useState(null);
+
+  useEffect(() => { setNodes(graphNodes); }, [graphNodes, setNodes]);
+  useEffect(() => { setEdges(graphEdges); }, [graphEdges, setEdges]);
+  useEffect(() => {
+    if (!instance || !graphNodes.length) return undefined;
+    const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 350, maxZoom: 1.1 }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [instance, graphNodes]);
+
+  if (!graphNodes.length) {
+    return (
+      <div className={`flex ${height} flex-col items-center justify-center bg-slate-50 p-8 text-center`}>
+        <Sparkles className="text-blue-700" size={24} />
+        <p className="mt-3 max-w-md text-sm leading-6 text-slate-500">{emptyMessage || "Nothing to display for the current selection."}</p>
+      </div>
+    );
+  }
+  return (
+    <div className={`relative ${height} min-w-0 bg-slate-50`}>
+      <ReactFlow
+        nodes={nodes} edges={edges} nodeTypes={nodeTypes}
+        onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+        onNodeClick={(_, node) => onNodeClick?.(node)}
+        onNodeMouseEnter={(event, node) => setHover({ data: node.data, x: event.clientX, y: event.clientY })}
+        onNodeMouseMove={(event) => setHover((h) => (h ? { ...h, x: event.clientX, y: event.clientY } : h))}
+        onNodeMouseLeave={() => setHover(null)}
+        onInit={(inst) => { setInstance(inst); onInstance?.(inst); }}
+        fitView minZoom={0.2} maxZoom={1.6} proOptions={{ hideAttribution: true }} aria-label={ariaLabel}
+      >
+        <Background gap={20} size={1} color="#dbeafe" />
+        <MiniMap nodeColor={(n) => COLORS[n.data?.nodeType || n.data?.type] || COLORS.file} maskColor="rgba(241,245,249,.72)" pannable zoomable />
+      </ReactFlow>
+      {hover ? (
+        <div className="pointer-events-none fixed z-50 max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg" style={{ left: hover.x + 14, top: hover.y + 14 }}>
+          <p className="font-extrabold text-slate-800">{hover.data.label}</p>
+          <p className="text-[11px] text-slate-500">{hover.data.sub || hover.data.role}</p>
+          {hover.data.tooltip ? <p className="mt-1 text-[11px] font-semibold text-blue-700">{hover.data.tooltip}</p> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ========================================================================
+   MAIN PANEL
+   ======================================================================== */
+export default function ArchitecturePanel({ owner, repo, branch, branches = [], onBranchChange, onOpenInCode }) {
+  const [architecture, setArchitecture] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [mode, setMode] = useState("system");
+  const [seed, setSeed] = useState(null); // handoff from System View → Dependency View
+
+  const regenerate = useCallback(async () => {
+    if (!branch) return;
+    setLoading(true); setError("");
+    try {
+      const result = await fetchRepositoryArchitecture(owner, repo, branch);
+      setArchitecture(result);
+    } catch (reason) {
+      setArchitecture(null);
+      setError(getProfileErrorMessage(reason, "Unable to determine the repository architecture."));
+    } finally {
+      setLoading(false);
+    }
+  }, [branch, owner, repo]);
+
+  useEffect(() => { regenerate(); }, [regenerate]);
+
+  if (loading) return <Loading />;
+  if (error) return <Failure message={error} retry={regenerate} />;
+
+  const exploreDependencies = (systemNode) => { setSeed({ from: "system", node: systemNode, ts: Date.now() }); setMode("dependency"); };
+
+  return (
+    <section className="mt-6 space-y-4">
+      <PanelHeader architecture={architecture} owner={owner} repo={repo} branch={branch} branches={branches} onBranchChange={onBranchChange} regenerate={regenerate} />
+
+      {/* Primary view toggle — intentionally only two views */}
+      <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+        <ViewTab active={mode === "system"} onClick={() => setMode("system")} icon={Network} title="System View" subtitle="How does this repo work?" />
+        <ViewTab active={mode === "dependency"} onClick={() => setMode("dependency")} icon={Layers} title="Dependency View" subtitle="What depends on what?" />
+      </div>
+
+      {mode === "system" ? (
+        <SystemView architecture={architecture} repo={repo} onExplore={exploreDependencies} />
+      ) : (
+        <DependencyView architecture={architecture} repo={repo} seed={seed} onOpenInCode={onOpenInCode} onBackToSystem={() => setMode("system")} />
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------- Header ------------------------------- */
+function PanelHeader({ architecture, owner, repo, branch, branches, onBranchChange, regenerate }) {
+  return (
+    <header className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Architecture</p>
+          <h2 className="mt-1 text-2xl font-extrabold text-slate-950">{repo}</h2>
+          <p className="mt-1 text-sm text-slate-500">Architecture analysis for {owner}/{repo}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {(architecture?.technologies || []).map((item) => (
+              <span key={item} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700">{item}</span>
+            ))}
+          </div>
+          <p className="mt-3 text-xs text-slate-400">
+            Last analyzed: {architecture?.analyzedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(architecture.analyzedAt)) : "Unavailable"}
+            {architecture?.limits ? ` · ${architecture.limits.analyzed} files analyzed${architecture.truncated ? " (repository truncated)" : ""}` : ""}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700">
+            <GitBranch size={15} className="text-blue-700" />
+            <select aria-label="Architecture branch" value={branch} onChange={onBranchChange} className="max-w-36 cursor-pointer bg-transparent outline-none">
+              {branches.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+          </label>
+          <button type="button" onClick={regenerate} className="inline-flex items-center gap-2 rounded-xl bg-[#10284B] px-3 py-2 text-sm font-bold text-white transition hover:bg-blue-700">
+            <RefreshCw size={15} />Re-analyze
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function ViewTab({ active, onClick, icon: Icon, title, subtitle }) {
+  return (
+    <button type="button" onClick={onClick} className={`flex flex-1 items-center gap-3 rounded-xl px-4 py-2.5 text-left transition-all ${active ? "bg-[#10284B] text-white shadow-sm" : "text-slate-600 hover:bg-slate-50"}`}>
+      <Icon size={18} className={active ? "text-blue-200" : "text-blue-700"} />
+      <span className="min-w-0">
+        <span className="block text-sm font-extrabold leading-tight">{title}</span>
+        <span className={`block truncate text-[11px] ${active ? "text-blue-100" : "text-slate-400"}`}>{subtitle}</span>
+      </span>
+    </button>
+  );
+}
+
+/* ========================================================================
+   SYSTEM VIEW — minimal, 5–15 major nodes, clear directional flow
+   ======================================================================== */
+const TECH_GROUPS = {
+  frontend: ["React", "Next.js", "Vue", "Angular", "TypeScript"],
+  backend: ["Express", "Fastify", "Koa", "Django", "FastAPI", "Spring Boot", "Node.js", "Python"],
+  database: ["MongoDB", "PostgreSQL", "Firebase", "Prisma", "Sequelize"],
+  external: ["GitHub API", "Firebase", "Axios"],
+  ai: ["OpenAI", "Anthropic", "Gemini", "Groq", "Ollama", "LangChain", "LlamaIndex", "Hugging Face"],
+  infrastructure: ["Docker", "GitHub Actions", "Render", "Vercel", "Netlify", "Kubernetes", "Nginx", "AWS", "Azure", "GCP"],
+};
+
+function layerLayout(nodes, edges) {
+  // deterministic BFS-level layout, top→bottom
+  const level = new Map(nodes.map((n) => [n.id, 0]));
+  for (let pass = 0; pass < nodes.length; pass += 1)
+    edges.forEach((e) => level.set(e.target, Math.max(level.get(e.target) || 0, (level.get(e.source) || 0) + 1)));
+  const groups = new Map();
+  nodes.forEach((n) => { const l = level.get(n.id) || 0; groups.set(l, [...(groups.get(l) || []), n]); });
+  return nodes.map((n) => {
+    const l = level.get(n.id) || 0;
+    const row = groups.get(l);
+    const i = row.findIndex((x) => x.id === n.id);
+    const width = (row.length - 1) * 230;
+    return { ...n, position: { x: i * 230 - width / 2, y: l * 150 } };
+  });
+}
+
+function SystemView({ architecture, repo, onExplore }) {
+  const [selected, setSelected] = useState(null);
+  const [instance, setInstance] = useState(null);
+  const base = architecture?.views?.system || { nodes: [], edges: [], emptyState: "" };
+
+  const { graphNodes, graphEdges } = useMemo(() => {
+    // Prepend a synthetic User entry when a frontend is present (presentational only).
+    const rawNodes = [...base.nodes];
+    const rawEdges = [...base.edges];
+    if (rawNodes.some((n) => n.id === "system-frontend")) {
+      rawNodes.unshift({ id: "system-user", label: "User", type: "user", role: "Uses the application" });
+      rawEdges.unshift({ id: "system-user-frontend", source: "system-user", target: "system-frontend", relationship: "uses" });
+    }
+    const positioned = layerLayout(rawNodes, rawEdges);
+    const nodes = positioned.map((n) => ({
+      id: n.id, type: "flow", position: n.position,
+      data: { ...n, label: n.label, nodeType: n.type, sub: n.role, emphasis: selected?.id === n.id, tooltip: n.confidence === "medium" ? "Inferred" : "Detected" },
+    }));
+    const edges = rawEdges.map((e) => ({
+      id: e.id, source: e.source, target: e.target, label: e.relationship,
+      markerEnd: { type: MarkerType.ArrowClosed, color: "#94a3b8" },
+      labelStyle: { fill: "#475569", fontSize: 10, fontWeight: 700 }, labelBgStyle: { fill: "#f8fafc", fillOpacity: 0.9 },
+      style: { stroke: "#94a3b8", strokeWidth: 1.6 },
+    }));
+    return { graphNodes: nodes, graphEdges: edges };
+  }, [base, selected]);
+
+  const detail = useMemo(() => (selected ? systemNodeDetail(selected, architecture) : null), [selected, architecture]);
+
+  return (
+    <section className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">System View</p>
+          <p className="mt-1 text-sm text-slate-500">The major parts of this repository and how a request flows through them.</p>
+        </div>
+        <span className="flex gap-1">
+          <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2 })} icon={Maximize2} />
+          <SmallButton label="SVG" onClick={() => download(`${repo}-system.svg`, graphSvg(graphNodes, graphEdges), "image/svg+xml")} icon={Download} />
+        </span>
+      </div>
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_320px]">
+        <ArchitectureGraph
+          graphNodes={graphNodes} graphEdges={graphEdges}
+          onNodeClick={(node) => setSelected(node.data)} onInstance={setInstance}
+          emptyMessage={base.emptyState} ariaLabel="System architecture graph" height="h-[520px]"
+        />
+        <aside className="border-t border-slate-200 p-5 lg:border-l lg:border-t-0">
+          {detail ? (
+            <SystemDetail detail={detail} onClose={() => setSelected(null)} onExplore={() => onExplore(selected)} />
+          ) : (
+            <div>
+              <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Overview</p>
+              <p className="mt-3 text-sm leading-7 text-slate-600">{architecture?.summary}</p>
+              <p className="mt-4 text-xs leading-5 text-slate-400">Select a component to see its technologies, modules and key files — then jump into its dependencies.</p>
+            </div>
+          )}
+        </aside>
+      </div>
+    </section>
+  );
+}
+
+function systemNodeDetail(node, architecture) {
+  const dv = architecture?.dependencyView || { files: [], modules: [] };
+  const type = node.nodeType || node.type;
+  const techs = (architecture?.technologies || []).filter((t) => (TECH_GROUPS[type] || []).includes(t));
+  // Files that make up this system area (best-effort by layer / role).
+  let files = [];
+  if (type === "frontend" || type === "backend") files = dv.files.filter((f) => f.layer === type);
+  else if (type === "api") files = dv.files.filter((f) => /route|controller/i.test(f.role));
+  else if (type === "database") files = dv.files.filter((f) => /model|schema|entit/i.test(f.role));
+  const ranked = [...files].sort((a, b) => b.impactScore - a.impactScore);
+  const modules = [...new Set(ranked.map((f) => f.path.split("/").slice(0, 2).join("/").split("/").pop()))].slice(0, 5);
+  return {
+    label: node.label, type, role: node.role,
+    technologies: techs,
+    modules,
+    files: ranked.slice(0, 5).map((f) => ({ name: f.name, path: f.path })),
+    hasFiles: ranked.length > 0,
+  };
+}
+
+function SystemDetail({ detail, onClose, onExplore }) {
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Component</p>
+          <h3 className="mt-1 text-lg font-extrabold text-slate-900">{detail.label}</h3>
+        </div>
+        <button type="button" aria-label="Close" onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"><X size={16} /></button>
+      </div>
+      <dl className="mt-4 space-y-3 text-sm">
+        <DetailRow label="Type" value={cap(detail.type)} />
+        {detail.role ? <DetailRow label="Role" value={detail.role} /> : null}
+        {detail.technologies.length ? <DetailRow label="Technologies" value={detail.technologies.join(", ")} /> : null}
+        {detail.modules.length ? <DetailRow label="Modules" value={detail.modules.join(", ")} /> : null}
+        {detail.files.length ? (
+          <div>
+            <dt className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">Important files</dt>
+            <dd className="mt-1 space-y-1">
+              {detail.files.map((f) => <p key={f.path} className="truncate text-xs font-semibold text-slate-600" title={f.path}>{f.name}</p>)}
+            </dd>
+          </div>
+        ) : null}
+      </dl>
+      <button type="button" onClick={onExplore} className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#10284B] px-3 py-2.5 text-sm font-bold text-white transition hover:bg-blue-700">
+        <Layers size={15} /> View Dependencies
+      </button>
+    </div>
+  );
+}
+
+/* ========================================================================
+   DEPENDENCY VIEW — the investigation tool
+   ======================================================================== */
+const DEPTHS = [["1", "1 level"], ["2", "2 levels"], ["3", "3 levels"], ["all", "All"]];
+const FILTERS = [["direct", "Direct"], ["all", "All"], ["circular", "Circular"], ["highImpact", "High Impact"]];
+const LEVELS = [["module", "Module"], ["file", "File"], ["symbol", "Symbol"]];
+
+function DependencyView({ architecture, repo, seed, onOpenInCode, onBackToSystem }) {
+  const dv = architecture?.dependencyView;
+  const [level, setLevel] = useState("file");
+  const [filter, setFilter] = useState("direct");
+  const [depth, setDepth] = useState("1");
+  const [selectedId, setSelectedId] = useState("");
+  const [search, setSearch] = useState("");
+  const [activeCycle, setActiveCycle] = useState(null);
+  const [panel, setPanel] = useState("details"); // details | impact
+  const [tracing, setTracing] = useState(false);
+  const [instance, setInstance] = useState(null);
+  const seedRef = useRef(null);
+
+  const files = dv?.files || [];
+  const modules = dv?.modules || [];
+  const currentList = level === "module" ? modules : files;
+  const byId = useMemo(() => new Map(currentList.map((n) => [n.id, n])), [currentList]);
+
+  // Pick a sensible initial focus (highest-impact file).
+  useEffect(() => {
+    if (!dv || selectedId) return;
+    const first = dv.highImpactFiles?.[0]?.id || files[0]?.id || "";
+    if (first) setSelectedId(first);
+  }, [dv, files, selectedId]);
+
+  // Handle a "View Dependencies" seed coming from System View.
+  useEffect(() => {
+    if (!dv || !seed || seedRef.current === seed.ts) return;
+    seedRef.current = seed.ts;
+    const target = seedToFileId(seed.node, dv);
+    setLevel("file"); setFilter("direct"); setDepth("1"); setActiveCycle(null); setPanel("details");
+    if (target.id) setSelectedId(target.id);
+    if (target.search) setSearch(target.search);
+  }, [seed, dv]);
+
+  const selected = byId.get(selectedId) || null;
+
+  // Adjacency maps for the active level.
+  const adjacency = useMemo(() => {
+    const dependsOn = new Map(currentList.map((n) => [n.id, n.dependsOn || []]));
+    const usedBy = new Map(currentList.map((n) => [n.id, n.usedBy || []]));
+    return { dependsOn, usedBy };
+  }, [currentList]);
+
+  const edgeList = level === "module" ? dv?.moduleEdges || [] : dv?.edges || [];
+  const weight = useCallback((id) => byId.get(id)?.impactScore ?? byId.get(id)?.dependents ?? 0, [byId]);
+
+  // Build the focus graph based on filter / depth / level.
+  const { graphNodes, graphEdges } = useMemo(() => {
+    if (!selected && filter !== "circular" && filter !== "highImpact") return { graphNodes: [], graphEdges: [], visibleIds: new Set() };
+
+    // SYMBOL level: show the selected file and its declared symbols.
+    if (level === "symbol") return buildSymbolGraph(selected);
+
+    let ids = new Set();
+    let positions = new Map();
+
+    if (filter === "circular") {
+      const cycles = activeCycle ? (dv.cycles || []).filter((c) => c.id === activeCycle) : dv.cycles || [];
+      const cycleIds = new Set(cycles.flatMap((c) => c.nodeIds));
+      ids = cycleIds;
+      positions = ringLayout([...cycleIds]);
+    } else if (filter === "highImpact") {
+      const top = (level === "module" ? dv.highImpactModules : dv.highImpactFiles) || [];
+      const topIds = top.map((t) => t.id);
+      ids = new Set(topIds);
+      // include direct dependents of each to show why they matter
+      positions = rankLayoutFromRoots(topIds, adjacency, weight);
+      topIds.forEach((id) => (adjacency.usedBy.get(id) || []).slice(0, 4).forEach((u) => ids.add(u)));
+      positions = rankLayoutFromRoots(topIds, adjacency, weight, ids);
+    } else {
+      const effectiveDepth = filter === "direct" ? 1 : depth === "all" ? 999 : Number(depth);
+      const layout = focusLayout(selectedId, adjacency, { depth: effectiveDepth, weight });
+      ids = layout.idSet;
+      positions = layout.positions;
+    }
+
+    const nodes = [...ids].map((id) => {
+      const n = byId.get(id);
+      if (!n) return null;
+      const type = level === "module" ? "module" : roleType(n.role, n.layer);
+      return {
+        id, type: "flow", position: positions.get(id) || { x: 0, y: 0 },
+        data: {
+          label: n.name, nodeType: type, sub: n.role || (n.files ? `${n.files.length} files` : ""),
+          emphasis: id === selectedId,
+          badge: level === "module" ? undefined : n.impactRadius,
+          tooltip: level === "module"
+            ? `${n.fanOut} deps · ${n.fanIn} used-by`
+            : `${n.fanOut} deps · ${n.fanIn} used-by · ${n.impactRadius} impact`,
+        },
+      };
+    }).filter(Boolean);
+
+    const tracePath = tracing && selectedId ? computeTracePath(selectedId, adjacency, weight) : new Set();
+    const edges = edgeList
+      .filter((e) => ids.has(e.source) && ids.has(e.target))
+      .map((e) => {
+        const touchesSelected = e.source === selectedId || e.target === selectedId;
+        const onTrace = tracePath.has(e.source) && tracePath.has(e.target);
+        const active = touchesSelected || onTrace;
+        return {
+          id: e.id, source: e.source, target: e.target,
+          label: active ? e.relationship : undefined,
+          markerEnd: { type: MarkerType.ArrowClosed, color: active ? "#2563eb" : "#cbd5e1" },
+          labelStyle: { fill: "#1e40af", fontSize: 10, fontWeight: 700 }, labelBgStyle: { fill: "#eff6ff", fillOpacity: 0.95 },
+          animated: onTrace,
+          style: { stroke: active ? "#2563eb" : "#cbd5e1", strokeWidth: active ? 2.4 : 1.3, opacity: active ? 1 : 0.7 },
+        };
+      });
+    return { graphNodes: nodes, graphEdges: edges, visibleIds: ids };
+  }, [selected, selectedId, filter, depth, level, adjacency, edgeList, byId, dv, activeCycle, weight, tracing]);
+
+  if (!dv) return <EmptyState message="No dependency evidence is available for this branch." />;
+
+  const health = dv.health || {};
+  const searchResults = search.trim() ? runSearch(search, dv, architecture) : [];
+
+  const chooseResult = (result) => {
+    setSearch("");
+    if (result.level) setLevel(result.level);
+    setFilter("direct"); setDepth("1"); setActiveCycle(null); setPanel("details");
+    setSelectedId(result.id);
+  };
+
+  return (
+    <section className="space-y-4">
+      {/* Dependency Health */}
+      <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm">
+        <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Dependency Health</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <StatTile label="Files analyzed" value={health.filesAnalyzed} />
+          <StatTile label="Dependencies" value={health.dependencies} />
+          <StatTile label="Modules" value={health.modules} />
+          <StatTile label="Circular cycles" value={health.circularCycles} warn={health.circularCycles > 0} />
+          <StatTile label="High-impact" value={health.highImpactModules} />
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
+        {/* Controls */}
+        <div className="space-y-3 border-b border-slate-100 p-4 sm:p-5">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+            {/* Search */}
+            <div className="relative w-full max-w-md">
+              <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-600">
+                <Search size={15} className="text-slate-400" />
+                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search files, modules, symbols, routes…" className="w-full bg-transparent outline-none" aria-label="Search dependencies" />
+              </label>
+              {searchResults.length ? (
+                <div className="absolute z-30 mt-1 max-h-72 w-full overflow-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                  {searchResults.map((r) => (
+                    <button key={`${r.level}-${r.id}`} type="button" onClick={() => chooseResult(r)} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm hover:bg-blue-50">
+                      <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-500">{r.kind}</span>
+                      <span className="min-w-0"><span className="block truncate font-semibold text-slate-700">{r.label}</span>{r.hint ? <span className="block truncate text-[11px] text-slate-400">{r.hint}</span> : null}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            <button type="button" onClick={onBackToSystem} className="inline-flex items-center gap-2 self-start rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-600 hover:bg-blue-50 hover:text-blue-700">
+              <ArrowLeft size={14} /> View in System
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {FILTERS.map(([id, label]) => (
+              <Pill key={id} active={filter === id} onClick={() => { setFilter(id); if (id !== "circular") setActiveCycle(null); }}>{label}</Pill>
+            ))}
+            <span className="mx-1 h-5 w-px bg-slate-200" />
+            <LabeledSelect label="Level" value={level} onChange={(v) => { setLevel(v); setSelectedId(""); }} options={LEVELS} />
+            <LabeledSelect label="Depth" value={depth} onChange={setDepth} options={DEPTHS} disabled={filter === "direct" || filter === "circular" || filter === "highImpact"} />
+            <button type="button" onClick={() => setTracing((t) => !t)} className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold ${tracing ? "bg-blue-700 text-white" : "border border-slate-200 text-slate-600 hover:bg-blue-50"}`}>
+              <Play size={13} /> {tracing ? "Stop trace" : "Trace flow"}
+            </button>
+            <span className="ml-auto flex gap-1">
+              <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2 })} icon={Maximize2} />
+              <SmallButton label="+" onClick={() => instance?.zoomIn()} icon={Plus} />
+              <SmallButton label="−" onClick={() => instance?.zoomOut()} icon={Minus} />
+              <SmallButton label="SVG" onClick={() => download(`${repo}-dependencies.svg`, graphSvg(graphNodes, graphEdges), "image/svg+xml")} icon={Download} />
+              <SmallButton label="JSON" onClick={() => download(`${repo}-dependencies.json`, JSON.stringify(dv, null, 2), "application/json")} icon={Download} />
+            </span>
+          </div>
+          {selected && filter !== "circular" && filter !== "highImpact" && level !== "symbol" ? (
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-xl bg-slate-50 px-4 py-2.5 text-sm">
+              <span className="font-bold text-slate-700">Selected: <span className="text-blue-700">{selected.name}</span></span>
+              <Metric label="Depends on" value={selected.fanOut} />
+              <Metric label="Used by" value={selected.fanIn} />
+              <Metric label="Impact" value={selected.impactRadius} />
+              <Metric label="Coupling" value={selected.coupling} />
+            </div>
+          ) : null}
+        </div>
+
+        {/* Graph + right panel */}
+        <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_340px]">
+          <ArchitectureGraph
+            graphNodes={graphNodes} graphEdges={graphEdges}
+            onNodeClick={(node) => { setSelectedId(node.id); setPanel("details"); if (filter === "circular" || filter === "highImpact") setFilter("direct"); }}
+            onInstance={setInstance}
+            emptyMessage={filter === "circular" ? "No circular dependencies were detected." : "Select a node to explore its dependencies."}
+            ariaLabel="Dependency graph" height="h-[560px]"
+          />
+          <aside className="max-h-[560px] overflow-auto border-t border-slate-200 p-5 lg:border-l lg:border-t-0">
+            {level === "symbol" ? (
+              <SymbolPanel selected={selected} onOpenInCode={onOpenInCode} />
+            ) : panel === "impact" && selected && level === "file" ? (
+              <ChangeImpactPanel file={selected} architecture={architecture} onBack={() => setPanel("details")} />
+            ) : selected ? (
+              <DetailsPanel node={selected} level={level} onOpenInCode={onOpenInCode} onImpact={() => setPanel("impact")} onTrace={() => setTracing(true)} byId={byId} />
+            ) : (
+              <p className="text-sm leading-6 text-slate-500">Select a node in the graph, search above, or pick a high-impact module below.</p>
+            )}
+          </aside>
+        </div>
+      </div>
+
+      {/* Bottom analysis panels */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <CyclesPanel cycles={dv.cycles} active={activeCycle} onSelect={(cycle) => { setFilter("circular"); setActiveCycle(cycle.id); setSelectedId(cycle.nodeIds[0] || ""); }} />
+        <HighImpactPanel
+          items={level === "module" ? dv.highImpactModules : dv.highImpactFiles}
+          onSelect={(item) => { setFilter("direct"); setDepth("1"); setActiveCycle(null); setPanel("details"); setSelectedId(item.id); }}
+        />
+      </div>
+    </section>
+  );
+}
+
+/* ----------------------- Dependency helpers ----------------------- */
+function seedToFileId(node, dv) {
+  const type = node?.nodeType || node?.type;
+  const files = dv.files || [];
+  const pick = (subset) => [...subset].sort((a, b) => b.impactScore - a.impactScore)[0]?.id;
+  if (type === "backend") return { id: pick(files.filter((f) => f.layer === "backend")) || dv.highImpactFiles?.[0]?.id };
+  if (type === "frontend") return { id: pick(files.filter((f) => f.layer === "frontend")) };
+  if (type === "api") return { id: pick(files.filter((f) => /route|controller/i.test(f.role))) };
+  if (type === "database") return { id: pick(files.filter((f) => /model|schema|entit/i.test(f.role))), search: "" };
+  if (type === "user") return { id: pick(files.filter((f) => f.layer === "frontend")) };
+  return { id: dv.highImpactFiles?.[0]?.id || files[0]?.id, search: node?.label || "" };
+}
+
+// Focus-centered layout: selected at y=0, dependencies below (+), dependents above (−).
+function focusLayout(centerId, adjacency, { depth, weight, maxNodes = MAX_GRAPH_NODES }) {
+  const rank = new Map([[centerId, 0]]);
+  const order = [centerId];
+  const expand = (startRankSign, map) => {
+    let frontier = [centerId]; let level = 0;
+    while (frontier.length && level < depth && order.length < maxNodes) {
+      level += 1;
+      const next = [];
+      frontier.forEach((id) => {
+        const neighbors = [...(map.get(id) || [])].sort((a, b) => (weight(b) - weight(a))).slice(0, MAX_ROW);
+        neighbors.forEach((nid) => {
+          if (!rank.has(nid) && order.length < maxNodes) { rank.set(nid, startRankSign * level); order.push(nid); next.push(nid); }
+        });
+      });
+      frontier = next;
+    }
+  };
+  expand(1, adjacency.dependsOn);   // downstream = depends on
+  expand(-1, adjacency.usedBy);     // upstream = used by
+  return { idSet: new Set(order), rank, positions: positionByRank(order, rank) };
+}
+
+function positionByRank(ids, rank) {
+  const byRank = new Map();
+  ids.forEach((id) => { const r = rank.get(id) || 0; if (!byRank.has(r)) byRank.set(r, []); byRank.get(r).push(id); });
+  const positions = new Map();
+  [...byRank.keys()].sort((a, b) => a - b).forEach((r) => {
+    const row = byRank.get(r).slice(0, MAX_ROW);
+    const width = (row.length - 1) * 230;
+    row.forEach((id, i) => positions.set(id, { x: i * 230 - width / 2, y: r * 160 }));
+  });
+  return positions;
+}
+
+function rankLayoutFromRoots(rootIds, adjacency, weight, includeIds) {
+  const ids = includeIds ? [...includeIds] : [...rootIds];
+  const rank = new Map();
+  ids.forEach((id) => rank.set(id, rootIds.includes(id) ? 0 : -1));
+  return positionByRank(ids, rank);
+}
+
+function ringLayout(ids) {
+  const positions = new Map();
+  const n = ids.length || 1;
+  const radius = Math.max(150, n * 45);
+  ids.forEach((id, i) => {
+    const angle = (i / n) * Math.PI * 2 - Math.PI / 2;
+    positions.set(id, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius });
+  });
+  return positions;
+}
+
+function buildSymbolGraph(selected) {
+  if (!selected || !(selected.symbols || []).length) return { graphNodes: [], graphEdges: [], visibleIds: new Set() };
+  const centerId = selected.id;
+  const nodes = [{ id: centerId, type: "flow", position: { x: 0, y: 0 }, data: { label: selected.name, nodeType: "file", sub: selected.role, emphasis: true, tooltip: `${selected.symbols.length} symbols` } }];
+  const edges = [];
+  const row = selected.symbols.slice(0, MAX_ROW * 2);
+  const width = (Math.min(row.length, MAX_ROW) - 1) * 200;
+  row.forEach((sym, i) => {
+    const id = `sym-${centerId}-${cleanId(sym.name)}-${i}`;
+    const col = i % MAX_ROW;
+    const r = Math.floor(i / MAX_ROW) + 1;
+    nodes.push({ id, type: "flow", position: { x: col * 200 - width / 2, y: r * 150 }, data: { label: sym.name, nodeType: "symbol", sub: sym.kind } });
+    edges.push({ id: `edge-${id}`, source: centerId, target: id, label: "declares", markerEnd: { type: MarkerType.ArrowClosed, color: "#94a3b8" }, style: { stroke: "#94a3b8", strokeWidth: 1.3 }, labelStyle: { fill: "#475569", fontSize: 9, fontWeight: 700 } });
+  });
+  return { graphNodes: nodes, graphEdges: edges, visibleIds: new Set(nodes.map((n) => n.id)) };
+}
+
+// Ordered trace: highest-weight ancestor chain → selected → highest-weight descendant chain.
+function computeTracePath(centerId, adjacency, weight) {
+  const path = new Set([centerId]);
+  const walk = (start, map) => {
+    let current = start; const guard = new Set([start]);
+    for (let i = 0; i < 6; i += 1) {
+      const nexts = (map.get(current) || []).filter((id) => !guard.has(id)).sort((a, b) => weight(b) - weight(a));
+      if (!nexts.length) break;
+      current = nexts[0]; guard.add(current); path.add(current);
+    }
+  };
+  walk(centerId, adjacency.usedBy);
+  walk(centerId, adjacency.dependsOn);
+  return path;
+}
+
+function runSearch(term, dv, architecture) {
+  const q = term.trim().toLowerCase();
+  const results = [];
+  (dv.files || []).forEach((f) => {
+    const symbolHit = (f.symbols || []).find((s) => s.name.toLowerCase().includes(q));
+    if (f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q) || (f.role || "").toLowerCase().includes(q) || symbolHit) {
+      results.push({ id: f.id, level: "file", kind: "file", label: f.name, hint: symbolHit ? `symbol: ${symbolHit.name}` : f.path });
+    }
+  });
+  (dv.modules || []).forEach((m) => {
+    if (m.name.toLowerCase().includes(q) || m.path.toLowerCase().includes(q)) results.push({ id: m.id, level: "module", kind: "module", label: m.name, hint: m.path });
+  });
+  (architecture.routes || []).forEach((r) => {
+    if (`${r.method} ${r.path}`.toLowerCase().includes(q)) {
+      const file = (dv.files || []).find((f) => f.path === r.handler);
+      if (file) results.push({ id: file.id, level: "file", kind: "route", label: `${r.method} ${r.path}`, hint: file.name });
+    }
+  });
+  return results.slice(0, 8);
+}
+
+/* ----------------------- Dependency panels ----------------------- */
+function DetailsPanel({ node, level, onOpenInCode, onImpact, onTrace, byId }) {
+  const name = (id) => byId.get(id)?.name || id.replace(/^file-|^module-/, "");
+  const isFile = level === "file";
+  return (
+    <div>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">{isFile ? "File" : "Module"}</p>
+          <h3 className="mt-1 truncate text-base font-extrabold text-slate-900" title={node.name}>{node.name}</h3>
+          <p className="mt-0.5 text-xs text-slate-500">{node.language ? `${node.language} · ` : ""}{node.role || `${node.files?.length || 0} files`}</p>
+        </div>
+        {isFile ? <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${RADIUS_STYLE[node.impactRadius] || RADIUS_STYLE.Low}`}>{node.impactRadius}</span> : null}
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <MiniStat label="Dependencies" value={node.fanOut} />
+        <MiniStat label="Dependents" value={node.fanIn} />
+        {isFile ? <MiniStat label="Complexity" value={node.complexity} /> : <MiniStat label="Files" value={node.files?.length} />}
+        <MiniStat label="Coupling" value={node.coupling || `${node.fanIn}/${node.fanOut}`} />
+      </div>
+
+      {node.path ? <p className="mt-4 break-all rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-500">{node.path}</p> : null}
+
+      <DependencyList title="Depends on" ids={node.dependsOn} name={name} empty="No internal dependencies detected." />
+      <DependencyList title="Used by" ids={node.usedBy} name={name} empty="Nothing depends on this — safe to change in isolation." />
+
+      {isFile ? (
+        <div className="mt-5 flex flex-wrap gap-2">
+          {node.path && /\.[a-z0-9]+$/i.test(node.path) ? (
+            <button type="button" onClick={() => onOpenInCode?.(node.path)} className="inline-flex items-center gap-2 rounded-xl bg-[#10284B] px-3 py-2 text-sm font-bold text-white hover:bg-blue-700"><FileCode2 size={14} /> Open in Code</button>
+          ) : null}
+          <button type="button" onClick={onTrace} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 hover:bg-blue-50"><Play size={14} /> Trace Flow</button>
+          <button type="button" onClick={onImpact} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 hover:bg-blue-50"><Crosshair size={14} /> Change Impact</button>
+        </div>
+      ) : (
+        node.files?.length ? (
+          <div className="mt-5">
+            <p className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">Member files</p>
+            <div className="mt-1 space-y-1">
+              {node.files.slice(0, 8).map((p) => (
+                <button key={p} type="button" onClick={() => onOpenInCode?.(p)} className="block w-full truncate text-left text-xs font-semibold text-blue-700 hover:underline" title={p}>{p.split("/").pop()}</button>
+              ))}
+            </div>
+          </div>
+        ) : null
+      )}
+    </div>
+  );
+}
+
+function DependencyList({ title, ids = [], name, empty }) {
+  return (
+    <div className="mt-4">
+      <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">{title === "Used by" ? "↑" : "↓"} {title} <span className="text-slate-300">({ids.length})</span></p>
+      {ids.length ? (
+        <div className="mt-1.5 space-y-1">
+          {ids.slice(0, 8).map((id) => <p key={id} className="truncate rounded-md bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-600">{name(id)}</p>)}
+          {ids.length > 8 ? <p className="text-[11px] text-slate-400">+{ids.length - 8} more</p> : null}
+        </div>
+      ) : (
+        <p className="mt-1 text-[11px] leading-5 text-slate-400">{empty}</p>
+      )}
+    </div>
+  );
+}
+
+function ChangeImpactPanel({ file, architecture, onBack }) {
+  const impact = architecture?.impact?.[file.id] || {};
+  const affected = [...new Set([...(impact.affectedFeatures || []), ...(impact.affectedModules || [])])];
+  return (
+    <div>
+      <button type="button" onClick={onBack} className="mb-3 inline-flex items-center gap-1 text-xs font-bold text-blue-700 hover:underline"><ArrowLeft size={13} /> Back to details</button>
+      <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Change Impact</p>
+      <h3 className="mt-1 truncate text-base font-extrabold text-slate-900" title={file.name}>{file.name}</h3>
+      <div className="mt-3 flex items-center gap-2">
+        <span className={`rounded-full border px-2.5 py-1 text-xs font-bold ${RADIUS_STYLE[file.impactRadius] || RADIUS_STYLE.Low}`}>Impact radius: {file.impactRadius}</span>
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <MiniStat label="Direct dependents" value={file.directDependents} />
+        <MiniStat label="Indirect dependents" value={file.indirectDependents} />
+        <MiniStat label="Affected modules" value={(impact.affectedModules || []).length} />
+        <MiniStat label="Affected features" value={(impact.affectedFeatures || []).length} />
+        <MiniStat label="Affected routes" value={(impact.affectedRoutes || []).length} />
+        <MiniStat label="Fan-out" value={file.fanOut} />
+      </div>
+      {affected.length ? (
+        <div className="mt-4">
+          <p className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">Potentially affected</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {affected.slice(0, 12).map((item) => <span key={item} className="rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">{item}</span>)}
+          </div>
+        </div>
+      ) : null}
+      {(impact.affectedRoutes || []).length ? (
+        <div className="mt-4">
+          <p className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">Affected routes</p>
+          <div className="mt-1.5 space-y-1">{impact.affectedRoutes.slice(0, 6).map((r) => <p key={r} className="truncate rounded-md bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-600">{r}</p>)}</div>
+        </div>
+      ) : null}
+      <p className="mt-4 text-[11px] leading-5 text-slate-400">Estimated from resolved import evidence. These components could be <span className="font-semibold">potentially affected</span> — not guaranteed to break.</p>
+    </div>
+  );
+}
+
+function SymbolPanel({ selected, onOpenInCode }) {
+  if (!selected) return <p className="text-sm leading-6 text-slate-500">Select a file to see its detected symbols.</p>;
+  const symbols = selected.symbols || [];
+  return (
+    <div>
+      <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Symbols</p>
+      <h3 className="mt-1 truncate text-base font-extrabold text-slate-900">{selected.name}</h3>
+      <p className="mt-0.5 text-xs text-slate-500">{symbols.length} detected declaration{symbols.length === 1 ? "" : "s"}</p>
+      {symbols.length ? (
+        <div className="mt-3 space-y-1.5">
+          {symbols.map((s) => (
+            <div key={s.name} className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+              <span className="truncate text-xs font-semibold text-slate-700">{s.name}</span>
+              <span className="ml-2 shrink-0 rounded-md bg-white px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-400">{s.kind}</span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-3 text-[11px] leading-5 text-slate-400">No top-level functions or classes were reliably detected in this file. Symbol detection is best-effort.</p>
+      )}
+      {selected.path && /\.[a-z0-9]+$/i.test(selected.path) ? (
+        <button type="button" onClick={() => onOpenInCode?.(selected.path)} className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#10284B] px-3 py-2 text-sm font-bold text-white hover:bg-blue-700"><FileCode2 size={14} /> Open in Code</button>
+      ) : null}
+    </div>
+  );
+}
+
+function CyclesPanel({ cycles = [], active, onSelect }) {
+  return (
+    <section className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm">
+      <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.16em] text-blue-700"><AlertTriangle size={14} /> Circular dependencies</p>
+      {cycles.length ? (
+        <div className="mt-4 space-y-2">
+          {cycles.map((cycle) => (
+            <button key={cycle.id} type="button" onClick={() => onSelect(cycle)} className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition ${active === cycle.id ? "border-blue-300 bg-blue-50" : "border-slate-200 hover:bg-slate-50"}`}>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-bold text-slate-700">{cycle.files.join(" → ")} → {cycle.files[0]}</span>
+                <span className="text-[11px] text-slate-400">Cycle size {cycle.size}</span>
+              </span>
+              <span className={`shrink-0 text-xs font-bold ${SEVERITY_STYLE[cycle.severity]}`}>{cycle.severity}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-4 flex items-center gap-2 text-sm text-slate-500"><CheckCircle2 size={16} className="text-blue-600" /> No circular dependencies detected.</p>
+      )}
+    </section>
+  );
+}
+
+function HighImpactPanel({ items = [], onSelect }) {
+  return (
+    <section className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm">
+      <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[.16em] text-blue-700"><Zap size={14} /> High-impact modules</p>
+      {items.length ? (
+        <div className="mt-4 space-y-2">
+          {items.map((item, index) => (
+            <button key={item.id} type="button" onClick={() => onSelect(item)} className="flex w-full items-center gap-3 rounded-xl border border-slate-200 px-3 py-2.5 text-left transition hover:border-blue-200 hover:bg-blue-50">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-xs font-extrabold text-blue-700">{index + 1}</span>
+              <span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold text-slate-700">{item.name}</span><span className="text-[11px] text-slate-400">{item.dependents} dependents</span></span>
+              <CircleDot size={14} className="shrink-0 text-slate-300" />
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-4 text-sm text-slate-500">No central high-impact modules were detected.</p>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------ Small UI ------------------------------ */
+const cap = (v) => (v ? v.charAt(0).toUpperCase() + v.slice(1) : v);
+function DetailRow({ label, value }) {
+  return value !== undefined && value !== null && value !== "" ? (
+    <div><dt className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">{label}</dt><dd className="mt-1 break-words text-xs leading-5 text-slate-600">{value}</dd></div>
+  ) : null;
+}
+function StatTile({ label, value, warn }) {
+  return (
+    <div className={`rounded-xl border p-3 ${warn ? "border-blue-200 bg-blue-50/50" : "border-slate-100 bg-slate-50"}`}>
+      <p className="text-[10px] font-bold uppercase tracking-[.12em] text-slate-400">{label}</p>
+      <p className="mt-1 text-lg font-extrabold text-slate-900">{value ?? "—"}</p>
+    </div>
+  );
+}
+function MiniStat({ label, value }) {
+  return (
+    <div className="rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5">
+      <p className="text-[9px] font-bold uppercase tracking-[.1em] text-slate-400">{label}</p>
+      <p className="mt-0.5 text-sm font-extrabold text-slate-800">{value ?? "—"}</p>
+    </div>
+  );
+}
+function Metric({ label, value }) {
+  return <span className="text-slate-500">{label}: <span className="font-bold text-slate-800">{value ?? "—"}</span></span>;
+}
+function Pill({ active, onClick, children }) {
+  return <button type="button" onClick={onClick} className={`rounded-lg px-3 py-2 text-xs font-bold transition ${active ? "bg-blue-700 text-white" : "border border-slate-200 text-slate-600 hover:bg-blue-50"}`}>{children}</button>;
+}
+function LabeledSelect({ label, value, onChange, options, disabled }) {
+  return (
+    <label className={`inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold ${disabled ? "opacity-40" : "text-slate-600"}`}>
+      <span className="text-slate-400">{label}</span>
+      <select value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} className="cursor-pointer bg-transparent outline-none disabled:cursor-not-allowed">
+        {options.map(([id, l]) => <option key={id} value={id}>{l}</option>)}
+      </select>
+    </label>
+  );
+}
+function SmallButton({ label, onClick, icon: Icon }) {
+  return <button type="button" aria-label={label} onClick={onClick} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-2 text-xs font-bold text-slate-600 hover:bg-blue-50 hover:text-blue-700"><Icon size={13} />{label}</button>;
+}
+function EmptyState({ message }) {
+  return (
+    <div className="mt-2 rounded-[24px] border border-slate-200 bg-white p-10 text-center shadow-sm">
+      <Sparkles className="mx-auto text-blue-700" size={26} />
+      <h3 className="mt-3 text-base font-extrabold text-slate-900">No dependency evidence</h3>
+      <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-500">{message}</p>
+    </div>
+  );
+}
+function Loading() {
+  return (
+    <div className="mt-6 rounded-[24px] border border-slate-200 bg-white p-7 shadow-sm">
+      <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Analyzing repository</p>
+      <h2 className="mt-2 text-xl font-extrabold text-slate-900">Building architecture intelligence…</h2>
+      <div className="mt-6 grid gap-3 sm:grid-cols-3">
+        {["Scanning repository", "Resolving dependencies and boundaries", "Scoring impact and coupling"].map((step, index) => (
+          <div key={step} className="rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+            <p className="text-xs font-bold text-blue-700">0{index + 1}</p>
+            <p className="mt-2 text-sm font-semibold text-slate-700">{step}</p>
+            <div className="mt-3 h-1.5 animate-pulse rounded bg-blue-200" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+function Failure({ title = "Architecture analysis failed", message, retry }) {
+  return (
+    <div className="mt-6 rounded-[24px] border border-slate-200 bg-white p-7 text-center shadow-sm">
+      <AlertTriangle className="mx-auto text-blue-700" size={28} />
+      <h2 className="mt-3 text-xl font-extrabold text-slate-900">{title}</h2>
+      <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-slate-600">{message}</p>
+      <button type="button" onClick={retry} className="mt-5 rounded-xl bg-blue-700 px-4 py-2 text-sm font-bold text-white hover:bg-blue-800">Try again</button>
+    </div>
+  );
+}

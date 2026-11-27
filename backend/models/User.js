@@ -20,6 +20,7 @@ const userSchema = new mongoose.Schema(
     name: String,
     login: String,
     avatar_url: String,
+    html_url: String,
     bio: String,
     followers: Number,
     following: Number,
@@ -33,6 +34,8 @@ const userSchema = new mongoose.Schema(
     hasRealContributionActivity: Boolean,
     activityCalendar: mongoose.Schema.Types.Mixed,
   },
+  // updatedAt is the cache freshness marker used by the profile controller.
+  { timestamps: true },
 );
 
 module.exports = mongoose.models.User || mongoose.model("User", userSchema);

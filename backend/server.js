@@ -4,6 +4,8 @@ const express = require("express");
 const cors = require("cors");
 const { connectDB } = require("./config/db");
 const userRoutes = require("./routes/userRoutes");
+const repositoryRoutes = require("./routes/repositoryRoutes");
+const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubService");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -25,6 +27,12 @@ function getAllowedOrigins() {
 const allowedOrigins = getAllowedOrigins();
 
 connectDB();
+
+verifyGitHubToken().then((result) => {
+  if (!result.configured) console.warn("GITHUB_TOKEN is not configured; GitHub API limits will be low.");
+  else if (!result.valid) console.error("GITHUB_TOKEN was rejected by GitHub. Requests will not fall back to unauthenticated mode.");
+  else console.log("GitHub token verified.");
+});
 
 app.use(
   cors({
@@ -51,7 +59,14 @@ app.get("/", (request, response) => {
   });
 });
 
+// Operational values only: never return tokens, request URLs, or cached data.
+app.get("/api/github/diagnostics", (request, response) => {
+  if (process.env.NODE_ENV === "production") return response.status(404).end();
+  return response.json(getGitHubDiagnostics());
+});
+
 app.use("/api/users", userRoutes);
+app.use("/api/repos", repositoryRoutes);
 
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);

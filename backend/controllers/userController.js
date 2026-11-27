@@ -1,5 +1,6 @@
 const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
+const { githubRequest, getGitHubErrorPayload, isStaleGitHubData } = require("../services/githubService");
 const {
   getActivityScore,
   createEmptyActivityCalendar,
@@ -8,79 +9,7 @@ const {
   getTopSkill,
 } = require("../utils/analyzer");
 
-const GITHUB_API_URL = "https://api.github.com";
-const PLACEHOLDER_TOKENS = new Set(["your_github_token", "token", "tokens", "github_token"]);
-
-function getGitHubToken() {
-  const token = String(process.env.GITHUB_TOKEN || "").trim();
-
-  if (!token) {
-    return "";
-  }
-
-  if (PLACEHOLDER_TOKENS.has(token.toLowerCase())) {
-    return "";
-  }
-
-  return token;
-}
-
-function getGitHubHeaders() {
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "dev-match-app",
-  };
-
-  const token = getGitHubToken();
-
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
-
-  return headers;
-}
-
-async function githubRequest(pathname, searchParams = {}, options = {}) {
-  const url = new URL(`${GITHUB_API_URL}${pathname}`);
-
-  Object.entries(searchParams).forEach(([key, value]) => {
-    url.searchParams.set(key, String(value));
-  });
-
-  let response;
-
-  try {
-    response = await fetch(url, {
-      headers: getGitHubHeaders(),
-    });
-  } catch (error) {
-    error.status = 503;
-    error.message = "Could not reach GitHub";
-    throw error;
-  }
-
-  const usedToken = Boolean(getGitHubToken());
-
-  if (response.status === 401 && usedToken && !options.skipAuthRetry) {
-    response = await fetch(url, {
-      headers: {
-        Accept: "application/vnd.github+json",
-        "User-Agent": "dev-match-app",
-      },
-    });
-  }
-
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const error = new Error("GitHub request failed");
-    error.status = response.status;
-    error.rateLimitReset = response.headers.get("x-ratelimit-reset");
-    error.githubMessage = payload?.message || "";
-    throw error;
-  }
-
-  return response.json();
-}
+const CACHE_DURATION_MS = 15 * 60 * 1000;
 
 async function fetchGitHubUser(username) {
   return githubRequest(`/users/${username}`);
@@ -103,6 +32,7 @@ function buildProfile(githubUser, repos) {
     name: githubUser.name || githubUser.login || "Unknown Developer",
     login: githubUser.login || "",
     avatar_url: githubUser.avatar_url || "",
+    html_url: githubUser.html_url || "",
     bio: githubUser.bio || "",
     followers: Number(githubUser.followers || 0),
     following: Number(githubUser.following || 0),
@@ -127,12 +57,7 @@ async function getStoredUser(username) {
     return null;
   }
 
-  try {
-    return await User.findOne({ githubUsername: normalizeUsername(username) }).lean();
-  } catch (error) {
-    console.error("Could not read user:", error.message);
-    return null;
-  }
+  return User.findOne({ githubUsername: normalizeUsername(username) }).lean();
 }
 
 async function saveUser(username, profile) {
@@ -140,15 +65,35 @@ async function saveUser(username, profile) {
     return;
   }
 
-  try {
-    await User.findOneAndUpdate(
-      { githubUsername: normalizeUsername(username) },
-      { githubUsername: normalizeUsername(username), ...profile },
-      { upsert: true, new: true },
-    );
-  } catch (error) {
-    console.error("Could not save user:", error.message);
+  await User.findOneAndUpdate(
+    { githubUsername: normalizeUsername(username) },
+    { githubUsername: normalizeUsername(username), ...profile },
+    {
+      upsert: true,
+      new: true,
+      setDefaultsOnInsert: true,
+    },
+  );
+}
+
+function isCacheFresh(storedUser) {
+  if (!storedUser?.updatedAt) {
+    // Documents created before timestamps were added must be refreshed once.
+    return false;
   }
+
+  const updatedAt = new Date(storedUser.updatedAt).getTime();
+  return Number.isFinite(updatedAt) && Date.now() - updatedAt < CACHE_DURATION_MS;
+}
+
+function profileFromStoredUser(storedUser) {
+  // Timestamps are internal cache metadata and must not change the API payload.
+  const { createdAt, updatedAt, ...profile } = storedUser;
+  return profile;
+}
+
+function isGitHubError(error) {
+  return Boolean(error.isGitHubError);
 }
 
 async function getUserProfile(request, response) {
@@ -160,11 +105,18 @@ async function getUserProfile(request, response) {
     });
   }
 
-  try {
-    const storedUser = await getStoredUser(username);
+  const refresh = String(request.query.refresh || "").toLowerCase() === "true";
+  let storedUser = null;
 
-    if (storedUser) {
-      return response.json(storedUser);
+  try {
+    // A manual refresh deliberately skips the cache read and always calls GitHub.
+    if (!refresh) {
+      storedUser = await getStoredUser(username);
+    }
+
+    // Only return a cached profile when it was refreshed within the last hour.
+    if (storedUser && isCacheFresh(storedUser)) {
+      return response.json({ ...profileFromStoredUser(storedUser), cache: { stale: false } });
     }
 
     const [githubUser, repos] = await Promise.all([
@@ -175,9 +127,15 @@ async function getUserProfile(request, response) {
 
     await saveUser(username, profile);
 
-    return response.json(profile);
+    return response.json({ ...profile, cache: { stale: isStaleGitHubData(githubUser) || isStaleGitHubData(repos) } });
   } catch (error) {
     console.error("Failed to load GitHub profile:", error.githubMessage || error.message);
+
+    // For normal requests, keep the app available when GitHub is temporarily
+    // unavailable or rate-limited. refresh=true never falls back to the cache.
+    if (!refresh && storedUser && isGitHubError(error) && error.status !== 404) {
+      return response.json({ ...profileFromStoredUser(storedUser), cache: { stale: true } });
+    }
 
     if (error.status === 404) {
       return response.status(404).json({
@@ -185,26 +143,9 @@ async function getUserProfile(request, response) {
       });
     }
 
-    if (error.status === 401) {
-      return response.status(502).json({
-        message: "GitHub authentication failed. Update or remove GITHUB_TOKEN in backend/.env.",
-      });
-    }
-
-    if (error.status === 403 || error.status === 429) {
-      const resetTime = error.rateLimitReset
-        ? new Date(Number(error.rateLimitReset) * 1000).toLocaleTimeString()
-        : null;
-
-      return response.status(429).json({
-        message: resetTime ? `GitHub rate limit reached. Try again after ${resetTime}.` : "GitHub rate limit reached.",
-      });
-    }
-
-    if (error.status === 503) {
-      return response.status(503).json({
-        message: "Could not reach GitHub. Check your internet connection and try again.",
-      });
+    if (isGitHubError(error)) {
+      const payload = getGitHubErrorPayload(error, "user");
+      return response.status(payload.status).json(payload);
     }
 
     return response.status(500).json({

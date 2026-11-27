@@ -1,5 +1,5 @@
-import SiteLayout from "../components/dev-match/SiteLayout";
-import BrandLogo from "../components/dev-match/BrandLogo";
+import SiteLayout from "../components/SiteLayout";
+import BrandLogo from "../components/BrandLogo";
 
 const stack = [
   "React on the frontend",

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import ProfileCard from "../components/dev-match/ProfileCard";
-import SiteLayout from "../components/dev-match/SiteLayout";
+import ProfileCard from "../components/ProfileCard";
+import SiteLayout from "../components/SiteLayout";
 import { fetchProfileCard } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
+import { ErrorState, SectionSkeleton } from "../components/UIStates";
 
 const comparisonRows = [
   ["Repositories", "repos"],
@@ -61,9 +62,9 @@ export default function ComparePage() {
   }
 
   return (
-    <SiteLayout>
-      <section className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
-        <div className="rounded-[30px] border border-white/70 bg-white/80 p-6 shadow-[0_22px_50px_rgba(15,23,42,0.08)] backdrop-blur">
+    <SiteLayout showFooter={false}>
+      <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <p className="text-sm font-semibold uppercase tracking-[0.2em] text-blue-700">
             Side by side
           </p>
@@ -77,21 +78,21 @@ export default function ComparePage() {
 
           <form className="mt-6 grid gap-4 md:grid-cols-[1fr_1fr_auto]" onSubmit={handleCompare}>
             <input
-              className="rounded-[22px] border border-slate-200 bg-slate-100/80 px-4 py-3 outline-none transition focus:border-blue-500"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
               type="text"
               value={username1}
               onChange={(event) => setUsername1(event.target.value)}
               placeholder="First username"
             />
             <input
-              className="rounded-[22px] border border-slate-200 bg-slate-100/80 px-4 py-3 outline-none transition focus:border-blue-500"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none transition focus:border-blue-500 focus:ring-4 focus:ring-blue-100"
               type="text"
               value={username2}
               onChange={(event) => setUsername2(event.target.value)}
               placeholder="Second username"
             />
             <button
-              className="rounded-[22px] bg-slate-900 px-6 py-3 font-medium text-white transition hover:bg-blue-700"
+              className="rounded-xl bg-blue-700 px-6 py-3 font-semibold text-white shadow-sm transition hover:bg-blue-800 hover:shadow"
               type="submit"
             >
               Compare
@@ -99,17 +100,9 @@ export default function ComparePage() {
           </form>
         </div>
 
-        {loading && (
-          <div className="mt-6 rounded-[22px] border border-slate-200 bg-white/80 px-5 py-4 text-sm text-slate-700 shadow-[0_14px_30px_rgba(15,23,42,0.05)] backdrop-blur">
-            Loading comparison...
-          </div>
-        )}
+        {loading && <div className="mt-6"><SectionSkeleton cards={2} /></div>}
 
-        {error && (
-          <div className="mt-6 rounded-[22px] border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-700">
-            {error}
-          </div>
-        )}
+        {error && <div className="mt-6"><ErrorState title="Comparison unavailable" message={error} onRetry={() => loadComparison(username1, username2)} /></div>}
 
         {!loading && !error && user1 && user2 && (
           <>
@@ -118,7 +111,7 @@ export default function ComparePage() {
               <ProfileCard user={user2} />
             </div>
 
-            <div className="mt-6 overflow-hidden rounded-[30px] border border-white/70 bg-white/80 shadow-[0_22px_50px_rgba(15,23,42,0.08)] backdrop-blur">
+            <div className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <div className="border-b border-slate-200 bg-blue-700 px-6 py-5">
                 <h2 className="text-xl font-semibold text-white">Quick comparison</h2>
               </div>
