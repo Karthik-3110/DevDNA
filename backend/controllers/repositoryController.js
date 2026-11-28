@@ -4,7 +4,12 @@ const {
   githubRequest,
   githubStreamRequest,
   isStaleGitHubData,
+  requirePersistentCache,
 } = require("../services/githubService");
+const User = require("../models/User");
+const { isDatabaseConnected } = require("../config/db");
+const { scheduleProfileRefresh } = require("./userController");
+const { queueSnapshot, getSnapshotStatus } = require("../services/repositorySnapshotService");
 const { Readable } = require("stream");
 const { scanRepository } = require("../utils/architecture/repositoryScanner");
 const { buildPreview } = require("../utils/preview/previewBundler");
@@ -109,7 +114,7 @@ function isBinaryFile(file, decodedContent) {
 
 function sendRepositoryError(response, error, resourceName) {
   console.error(`Failed to load GitHub ${resourceName}:`, error.githubMessage || error.message);
-  if (error.status === 400 || error.status === 413) {
+  if (error.status === 400 || error.status === 413 || error.status === 503) {
     return response.status(error.status).json({ message: error.message });
   }
   if (error.isGitHubError) {
@@ -211,7 +216,15 @@ async function collectFolderFiles(owner, repo, folderPath, ref) {
 
 async function getUserRepositories(request, response) {
   try {
+    requirePersistentCache();
     const username = requireSegment(request.params.username, "username", /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/);
+    const cachedUser = isDatabaseConnected() ? await User.findOne({ githubUsername: username.toLowerCase() }).lean() : null;
+    const fetchedAt = new Date(cachedUser?.fetchedAt || 0).getTime();
+    if (cachedUser && Array.isArray(cachedUser.repositories)) {
+      const fresh = Date.now() - fetchedAt < 12 * 60 * 60 * 1000;
+      if (!fresh) scheduleProfileRefresh(username);
+      return response.json({ repositories: cachedUser.repositories.map(serializeRepository), cache: { stale: !fresh, status: fresh ? "cached" : "syncing", fetchedAt: cachedUser.fetchedAt } });
+    }
     const repositories = [];
     let stale = false;
 
@@ -231,7 +244,7 @@ async function getUserRepositories(request, response) {
       }
     }
 
-    return response.json({ repositories, cache: { stale } });
+    return response.json({ repositories, cache: { stale, status: stale ? "stale" : "updated" } });
   } catch (error) {
     return sendRepositoryError(response, error, "user");
   }
@@ -239,9 +252,13 @@ async function getUserRepositories(request, response) {
 
 async function getRepository(request, response) {
   try {
+    requirePersistentCache();
     const { owner, repo } = getRepositoryParams(request);
     const repository = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {}, { includeTopics: true });
-    return response.json({ repository: serializeRepository(repository), cache: { stale: isStaleGitHubData(repository) } });
+    // Opening a repository schedules a bounded source snapshot. Profile search
+    // intentionally never takes this path.
+    const snapshot = await queueSnapshot(owner, repo, repository.default_branch, repository.default_branch).catch(() => null);
+    return response.json({ repository: serializeRepository(repository), cache: { stale: isStaleGitHubData(repository), status: isStaleGitHubData(repository) ? "stale" : "updated" }, snapshot: snapshot || { status: "failed" } });
   } catch (error) {
     return sendRepositoryError(response, error, "repository");
   }
@@ -309,9 +326,13 @@ async function getRepositoryArchitecture(request, response) {
         error.status = 400;
         throw error;
       }
-      return response.json(await scanRepository(owner, repo, repository.default_branch));
+      const current = await getSnapshotStatus(owner, repo, repository.default_branch);
+      const snapshot = current?.status === "ready" ? current : await queueSnapshot(owner, repo, repository.default_branch, repository.default_branch);
+      return response.json(await scanRepository(owner, repo, repository.default_branch, snapshot));
     }
-    return response.json(await scanRepository(owner, repo, branch));
+    const current = await getSnapshotStatus(owner, repo, branch);
+    const snapshot = current?.status === "ready" ? current : await queueSnapshot(owner, repo, branch, branch);
+    return response.json(await scanRepository(owner, repo, branch, snapshot));
   } catch (error) {
     return sendRepositoryError(response, error, "repository architecture");
   }

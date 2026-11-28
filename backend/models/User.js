@@ -33,6 +33,10 @@ const userSchema = new mongoose.Schema(
     contributionSource: String,
     hasRealContributionActivity: Boolean,
     activityCalendar: mongoose.Schema.Types.Mixed,
+    repositories: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    fetchedAt: { type: Date, default: Date.now },
+    syncStatus: { type: String, enum: ["cached", "syncing", "updated", "stale", "failed"], default: "updated" },
+    lastSyncError: { type: String, default: "" },
   },
   // updatedAt is the cache freshness marker used by the profile controller.
   { timestamps: true },

@@ -487,6 +487,10 @@ export default function RepositoryPage() {
                     {repository.name}
                   </h1>
 
+                  <span className={`mt-3 inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${repository.snapshotStatus === "ready" ? "border-emerald-100 bg-emerald-50 text-emerald-700" : repository.snapshotStatus === "failed" ? "border-rose-100 bg-rose-50 text-rose-700" : "border-blue-100 bg-blue-50 text-blue-700"}`}>
+                    {repository.snapshotStatus === "ready" ? "Source snapshot cached" : repository.snapshotStatus === "failed" ? "Source snapshot failed" : "Source snapshot syncing"}
+                  </span>
+
                   <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base">
                     {repository.description ||
                       "No description provided for this repository."}

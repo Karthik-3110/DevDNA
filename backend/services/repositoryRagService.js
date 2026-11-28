@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const path = require("path");
 const OpenAI = require("openai");
-const { githubRequest } = require("./githubService");
+const { readSnapshotFiles } = require("./repositorySnapshotService");
 const { isAnalyzable, languageFor, roleForPath } = require("../utils/architecture/fileClassifier");
 const { parseImports } = require("../utils/architecture/dependencyParser");
 const { scanRepository } = require("../utils/architecture/repositoryScanner");
@@ -9,6 +9,7 @@ const { isDatabaseConnected } = require("../config/db");
 const RepositoryKnowledge = require("../models/RepositoryKnowledge");
 const RepositoryChunk = require("../models/RepositoryChunk");
 const ChatConversation = require("../models/ChatConversation");
+const { mongoWriteLog } = require("../utils/mongoWriteLogger");
 
 const MAX_FILES = 90;
 const MAX_FILE_SIZE = 180 * 1024;
@@ -35,7 +36,12 @@ function setStatus(owner, repository, branch, patch) {
 }
 async function persistStatus(status) {
   if (!isDatabaseConnected()) return;
-  await RepositoryKnowledge.findOneAndUpdate({ owner: status.owner, repository: status.repository, branch: status.branch }, status, { upsert: true, new: true }).catch(() => null);
+  try {
+    await RepositoryKnowledge.findOneAndUpdate({ owner: status.owner, repository: status.repository, branch: status.branch }, status, { upsert: true, new: true });
+    mongoWriteLog("repositoryknowledges", "saved", { owner: status.owner, repository: status.repository, branch: status.branch, status: status.status });
+  } catch {
+    // Indexing reports its own status; do not claim this persistence succeeded.
+  }
 }
 async function getIndexStatus(owner, repository, branch) {
   const local = state.get(keyFor(owner, repository, branch));
@@ -52,14 +58,10 @@ function codeChunks(file) {
   lines.forEach((line, index) => { const match = line.match(/^\s*(?:export\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z_$][\w$]*)|^\s*(?:router|app)\.(?:get|post|put|patch|delete|use)\s*\(/); if (match && index - start >= 14) { push(index); start = index; symbol = match[1] || "route"; } else if (index - start >= MAX_CHUNK_LINES) { push(index + 1); start = index + 1; symbol = ""; } }); push(lines.length);
   return chunks.map((chunk, index) => ({ ...chunk, chunkIndex: index }));
 }
-async function readFiles(owner, repository, branch) {
-  const tree = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/git/trees/${encodeURIComponent(branch)}`, { recursive: 1 }, { priority: "background" });
-  const files = (tree.tree || []).filter((item) => item.type === "blob" && item.path && item.size <= MAX_FILE_SIZE && !ignoredPath.test(item.path) && isAnalyzable(item)).sort((a, b) => (/^(readme|package\.json)/i.test(a.path) ? -1 : 0) - (/^(readme|package\.json)/i.test(b.path) ? -1 : 0)).slice(0, MAX_FILES);
-  const loaded = [];
-  for (const file of files) {
-    try { const blob = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/git/blobs/${encodeURIComponent(file.sha)}`, {}, { priority: "background" }); if (blob.encoding === "base64" && blob.content) loaded.push({ path: file.path, content: Buffer.from(blob.content, "base64").toString("utf8") }); } catch { /* Skip unavailable individual files. */ }
-  }
-  return { files: loaded, totalFiles: (tree.tree || []).filter((item) => item.type === "blob").length, truncated: Boolean(tree.truncated) };
+async function readFiles(owner, repository, branch, commitSha = "") {
+  const { snapshot, files } = await readSnapshotFiles(owner, repository, branch, commitSha);
+  if (!snapshot) throw new Error("Repository source snapshot is not ready.");
+  return { files: files.filter((file) => file.size <= MAX_FILE_SIZE && !ignoredPath.test(file.path) && isAnalyzable(file)).slice(0, MAX_FILES), totalFiles: snapshot.fileCount, truncated: Boolean(snapshot.truncated), commitSha: snapshot.commitSha };
 }
 async function embed(content) {
   if (!client) return null;
@@ -69,21 +71,22 @@ async function embed(content) {
 function cosine(a, b) { if (!a?.length || !b?.length || a.length !== b.length) return 0; let dot = 0; let aa = 0; let bb = 0; for (let index = 0; index < a.length; index += 1) { dot += a[index] * b[index]; aa += a[index] ** 2; bb += b[index] ** 2; } return dot / (Math.sqrt(aa) * Math.sqrt(bb) || 1); }
 function lexicalScore(question, item) { const terms = question.toLowerCase().match(/[a-z0-9_/-]{3,}/g) || []; const haystack = `${item.path} ${item.symbol || ""} ${item.content}`.toLowerCase(); return terms.reduce((score, term) => score + (haystack.includes(term) ? 1 : 0), 0); }
 function compactArchitecture(model) { return model ? { summary: model.summary, technologies: model.technologies, modules: (model.modules || []).map((item) => ({ name: item.name, path: item.path, responsibility: item.responsibility })), routes: (model.routes || []).map((item) => `${item.method} ${item.path} — ${item.handler}`), security: model.security?.items?.map((item) => item.name), infrastructure: (model.infrastructure || []).map((item) => item.name), ai: (model.ai || []).map((item) => item.name) } : null; }
-async function indexRepository(owner, repository, branch, force = false) {
+async function indexRepository(owner, repository, branch, force = false, requestedCommitSha = "") {
   const current = await getIndexStatus(owner, repository, branch); if (current.status === "indexing" && !force) return current;
   let status = setStatus(owner, repository, branch, { status: "indexing", error: "", fileCount: 0, chunkCount: 0 }); await persistStatus(status);
   try {
-    const [{ files, totalFiles, truncated }, architecture] = await Promise.all([readFiles(owner, repository, branch), scanRepository(owner, repository, branch)]);
-    status = setStatus(owner, repository, branch, { totalFiles, truncated, architecture: compactArchitecture(architecture) }); await persistStatus(status);
-    const documents = []; for (const file of files) for (const chunk of codeChunks(file)) documents.push({ ...chunk, owner, repository, branch, path: file.path, language: languageFor(file.path), fileType: roleForPath(file.path), contentHash: hash(chunk.content), metadata: { module: file.path.split("/").slice(0, 2).join("/"), architectureLayer: roleForPath(file.path), imports: parseImports(file.content, file.path) } });
-    const previous = isDatabaseConnected() ? await RepositoryChunk.find({ owner, repository, branch }).lean() : (memories.get(keyFor(owner, repository, branch)) || []); const byIdentity = new Map(previous.map((item) => [`${item.path}:${item.chunkIndex}`, item])); const indexed = [];
+    const source = await readFiles(owner, repository, branch, requestedCommitSha); const { files, totalFiles, truncated, commitSha } = source;
+    const architecture = await scanRepository(owner, repository, branch, { commitSha });
+    status = setStatus(owner, repository, branch, { totalFiles, truncated, commitSha, architecture: compactArchitecture(architecture) }); await persistStatus(status);
+    const documents = []; for (const file of files) for (const chunk of codeChunks(file)) documents.push({ ...chunk, owner, repository, branch, commitSha, path: file.path, language: languageFor(file.path), fileType: roleForPath(file.path), contentHash: hash(chunk.content), metadata: { module: file.path.split("/").slice(0, 2).join("/"), architectureLayer: roleForPath(file.path), imports: parseImports(file.content, file.path) } });
+    const previous = isDatabaseConnected() ? await RepositoryChunk.find({ owner, repository, branch, commitSha }).lean() : (memories.get(`${keyFor(owner, repository, branch)}:${commitSha}`) || []); const byIdentity = new Map(previous.map((item) => [`${item.path}:${item.chunkIndex}`, item])); const indexed = [];
     for (const document of documents) { const old = byIdentity.get(`${document.path}:${document.chunkIndex}`); const embedding = old?.contentHash === document.contentHash ? old.embedding : await embed(document.content); indexed.push({ ...document, embedding: embedding || undefined, indexedAt: new Date() }); status = setStatus(owner, repository, branch, { fileCount: files.length, chunkCount: indexed.length }); }
-    if (isDatabaseConnected()) { await RepositoryChunk.deleteMany({ owner, repository, branch }); if (indexed.length) await RepositoryChunk.insertMany(indexed, { ordered: false }); } else memories.set(keyFor(owner, repository, branch), indexed);
-    status = setStatus(owner, repository, branch, { status: "ready", fileCount: files.length, totalFiles, chunkCount: indexed.length, indexedAt: new Date(), architecture: compactArchitecture(architecture) }); await persistStatus(status); return status;
+    if (isDatabaseConnected()) { await RepositoryChunk.deleteMany({ owner, repository, branch, commitSha }); if (indexed.length) await RepositoryChunk.insertMany(indexed, { ordered: false }); mongoWriteLog("repositorychunks", "saved", { owner, repository, branch, commit: commitSha.slice(0, 12), chunks: indexed.length }); } else memories.set(`${keyFor(owner, repository, branch)}:${commitSha}`, indexed);
+    status = setStatus(owner, repository, branch, { status: "ready", fileCount: files.length, totalFiles, chunkCount: indexed.length, commitSha, indexedAt: new Date(), architecture: compactArchitecture(architecture) }); await persistStatus(status); return status;
   } catch (error) { status = setStatus(owner, repository, branch, { status: "failed", error: "Unable to index this repository." }); await persistStatus(status); return status; }
 }
 async function ensureIndex(owner, repository, branch) { const status = await getIndexStatus(owner, repository, branch); if (status.status !== "ready" && status.status !== "indexing") indexRepository(owner, repository, branch).catch(() => null); return status; }
-async function getChunks(owner, repository, branch) { return isDatabaseConnected() ? RepositoryChunk.find({ owner, repository, branch }).lean() : (memories.get(keyFor(owner, repository, branch)) || []); }
+async function getChunks(owner, repository, branch) { const knowledge = await getIndexStatus(owner, repository, branch); const query = { owner, repository, branch }; if (knowledge.commitSha) query.commitSha = knowledge.commitSha; return isDatabaseConnected() ? RepositoryChunk.find(query).lean() : (memories.get(`${keyFor(owner, repository, branch)}:${knowledge.commitSha || ""}`) || []); }
 function detectIntent(question) { const value = question.toLowerCase(); return { exact: /where (is|are)|find |which file|defined/.test(value), route: /\/api\/|endpoint|route/.test(value), dependency: /depend|import|reference/.test(value), impact: /impact|break|delete|change|affect/.test(value), architecture: /architecture|request flow|data flow|system|module|security|infrastructure|ai pipeline/.test(value), onboarding: /new to|teach me|onboard/.test(value), explainRepository: /how does this repository work|explain repository/.test(value) };
 }
 async function retrieve(owner, repository, branch, question, context = {}) {
@@ -110,6 +113,6 @@ async function streamAnswer({ owner, repository, branch, question, context, conv
 }
 async function getConversationMessages(conversationId) { if (!conversationId) return []; if (isDatabaseConnected()) return (await ChatConversation.findOne({ conversationId }).lean())?.messages || []; return memories.get(`chat:${conversationId}`)?.messages || []; }
 async function getConversation(conversationId) { return { conversationId, messages: await getConversationMessages(conversationId) }; }
-async function saveConversation({ conversationId, sessionId, owner, repository, branch, question, answer, sources, actions }) { const id = conversationId || crypto.randomUUID(); const messages = [{ role: "user", content: clean(question, 4000) }, { role: "assistant", content: clean(answer, 12000), sources, actions }]; if (isDatabaseConnected()) await ChatConversation.findOneAndUpdate({ conversationId: id }, { $set: { sessionId, owner, repository, branch }, $push: { messages: { $each: messages } } }, { upsert: true }); else { const current = memories.get(`chat:${id}`) || { conversationId: id, messages: [] }; current.messages.push(...messages); memories.set(`chat:${id}`, current); } return id; }
+async function saveConversation({ conversationId, sessionId, owner, repository, branch, question, answer, sources, actions }) { const id = conversationId || crypto.randomUUID(); const messages = [{ role: "user", content: clean(question, 4000) }, { role: "assistant", content: clean(answer, 12000), sources, actions }]; if (isDatabaseConnected()) { await ChatConversation.findOneAndUpdate({ conversationId: id }, { $set: { sessionId, owner, repository, branch }, $push: { messages: { $each: messages } } }, { upsert: true }); mongoWriteLog("chatconversations", "saved", { conversation: id, owner, repository, branch }); } else { const current = memories.get(`chat:${id}`) || { conversationId: id, messages: [] }; current.messages.push(...messages); memories.set(`chat:${id}`, current); } return id; }
 
 module.exports = { checkRateLimit, ensureIndex, getConversation, getIndexStatus, indexRepository, streamAnswer };

@@ -9,9 +9,13 @@ const {
   downloadRepositoryFolder,
   downloadRepositoryArchive,
 } = require("../controllers/repositoryController");
+const { getChatStatus, postChat, getChatConversation } = require("../controllers/chatController");
 
 const router = express.Router();
 
+router.get("/:owner/:repo/chat/status", getChatStatus);
+router.post("/:owner/:repo/chat", postChat);
+router.get("/chat/:conversationId", getChatConversation);
 router.get("/:owner/:repo", getRepository);
 router.get("/:owner/:repo/branches", getRepositoryBranches);
 router.get("/:owner/:repo/contents", getRepositoryContents);

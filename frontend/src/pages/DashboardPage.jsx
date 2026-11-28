@@ -262,10 +262,10 @@ export default function DashboardPage() {
                   Public GitHub profile analysis for{" "}
                   <span className="font-semibold text-blue-700">@{selectedUser}</span>
                 </p>
-                {profile?.cacheStale && (
-                  <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                    Showing cached GitHub data while GitHub is unavailable.
+                {profile && (
+                  <p className={`mt-3 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${profile.cacheStale ? "border-amber-200 bg-amber-50 text-amber-800" : "border-blue-100 bg-blue-50 text-blue-800"}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${profile.cacheStale ? "bg-amber-500" : "bg-blue-500"}`} />
+                    {profile.syncStatus === "syncing" ? "Syncing cached GitHub data" : profile.syncStatus === "cached" ? "Cached GitHub data" : profile.syncStatus === "failed" ? "Stale cached data — GitHub sync failed" : profile.syncStatus === "stale" ? "Stale cached GitHub data" : "GitHub data updated"}
                   </p>
                 )}
               </div>

@@ -14,6 +14,9 @@ const githubCacheSchema = new mongoose.Schema({
   payload: { type: mongoose.Schema.Types.Mixed, required: true },
   etag: { type: String, default: "" },
   lastModified: { type: String, default: "" },
+  fetchedAt: { type: Date, default: Date.now, index: true },
+  syncStatus: { type: String, enum: ["cached", "syncing", "updated", "stale", "failed"], default: "updated", index: true },
+  lastError: { type: String, default: "" },
   freshUntil: { type: Date, required: true, index: true },
   staleUntil: { type: Date, required: true },
 }, { timestamps: true, minimize: false });

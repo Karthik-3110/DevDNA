@@ -6,6 +6,7 @@ const { connectDB } = require("./config/db");
 const userRoutes = require("./routes/userRoutes");
 const repositoryRoutes = require("./routes/repositoryRoutes");
 const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubService");
+const { startBackgroundWorker } = require("./services/backgroundJobService");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -27,6 +28,7 @@ function getAllowedOrigins() {
 const allowedOrigins = getAllowedOrigins();
 
 connectDB();
+startBackgroundWorker();
 
 verifyGitHubToken().then((result) => {
   if (!result.configured) console.warn("GITHUB_TOKEN is not configured; GitHub API limits will be low.");
@@ -52,6 +54,10 @@ app.use(
   }),
 );
 app.use(express.json());
+app.use((error, request, response, next) => {
+  if (error?.message?.startsWith("CORS blocked")) return response.status(403).json({ message: "Request origin is not allowed." });
+  return next(error);
+});
 
 app.get("/", (request, response) => {
   response.json({
