@@ -7,3 +7,16 @@ DevDNA is a web app that takes a GitHub username, analyzes their repositories us
 
 
 link - https://devdna-r9c6.onrender.com/
+
+## Run locally
+
+The frontend and backend run as separate services during local development.
+
+1. Copy `backend/.env.example` to `backend/.env` and supply your MongoDB URI and GitHub token.
+2. In one terminal, run `npm run dev:backend` from the project root.
+3. In a second terminal, run `npm run dev:frontend` from the project root.
+4. Open `http://localhost:5173`.
+
+When the UI is opened on `localhost`, it always calls the local backend at
+`http://localhost:5000`. When deployed, it uses `VITE_API_BASE_URL`, which is
+configured in `render.yaml` to call the Render backend.

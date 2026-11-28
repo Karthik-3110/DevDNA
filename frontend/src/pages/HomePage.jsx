@@ -369,7 +369,7 @@ export default function HomePage() {
           <div className="pointer-events-none absolute -right-40 bottom-0 -z-10 h-[500px] w-[500px] rounded-full bg-indigo-300/20 blur-[110px]" />
           <div className="pointer-events-none absolute right-1/3 top-0 -z-10 h-64 w-64 rounded-full bg-sky-200/20 blur-[90px]" />
 
-          <div className="mx-auto grid max-w-7xl items-center gap-16 px-5 py-16 sm:px-8 lg:grid-cols-2 lg:gap-12 lg:px-10 lg:py-28">
+          <div className="mx-auto grid max-w-7xl items-center gap-16 px-5 py-16 sm:px-8 lg:grid-cols-2 lg:gap-12 lg:px-10 lg:py-8">
             <div className="relative z-10 max-w-xl">
               <div className="inline-flex items-center gap-2 rounded-full border border-blue-200/70 bg-white/80 px-4 py-2 text-[10px] font-bold uppercase tracking-[0.17em] text-blue-800 shadow-sm shadow-blue-900/5 backdrop-blur transition-all duration-300 hover:-translate-y-1 hover:border-blue-400 hover:shadow-lg">
                 <span className="relative flex h-2 w-2">

@@ -1,9 +1,18 @@
-const DEFAULT_API_BASE_URL =
-  typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname)
-    ? "http://localhost:5000"
-    : "https://devdna.onrender.com";
+const LOCAL_API_BASE_URL = "http://localhost:5000";
+const DEPLOYED_API_BASE_URL = "https://devdna.onrender.com";
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || DEFAULT_API_BASE_URL).replace(/\/+$/, "");
+// A local UI should always use the local API. This prevents a production URL
+// left in a developer's .env file from silently sending local testing traffic
+// to the deployed backend. The deployed build receives its API URL from
+// VITE_API_BASE_URL in Render (see render.yaml).
+const isLocalBrowser =
+  typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
+const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
+const API_BASE_URL = (
+  isLocalBrowser
+    ? LOCAL_API_BASE_URL
+    : configuredApiBaseUrl || DEPLOYED_API_BASE_URL
+).replace(/\/+$/, "");
 const responseCache = new Map();
 const inFlight = new Map();
 

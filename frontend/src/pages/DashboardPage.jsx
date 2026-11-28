@@ -238,7 +238,7 @@ export default function DashboardPage() {
   return (
     <SiteLayout showFooter={false}>
       <div className="min-h-[calc(100vh-80px)] bg-[radial-gradient(ellipse_at_top_left,_rgba(219,234,254,0.65),_transparent_38%),linear-gradient(180deg,#f7faff_0%,#f2f6fc_100%)]">
-        <div className="mx-auto flex max-w-[1600px] items-start gap-5 px-3 py-5 sm:px-5 lg:gap-7 lg:px-6 lg:py-7">
+        <div className="mx-auto flex max-w-[1600px] items-start gap-5 px-3 pt-2 pb-5 sm:px-5 sm:pt-3 lg:gap-7 lg:px-6 lg:pt-4 lg:pb-7">
           <DashboardSidebar
             activeSection={activeSection}
             onChange={changeSection}
