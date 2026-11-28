@@ -2,6 +2,7 @@ const express = require("express");
 const {
   getRepository,
   getRepositoryBranches,
+  getRepositoryActivity,
   getRepositoryContents,
   getRepositoryArchitecture,
   getRepositoryPreview,
@@ -18,6 +19,7 @@ router.post("/:owner/:repo/chat", postChat);
 router.get("/chat/:conversationId", getChatConversation);
 router.get("/:owner/:repo", getRepository);
 router.get("/:owner/:repo/branches", getRepositoryBranches);
+router.get("/:owner/:repo/activity", getRepositoryActivity);
 router.get("/:owner/:repo/contents", getRepositoryContents);
 router.get("/:owner/:repo/architecture", getRepositoryArchitecture);
 router.get("/:owner/:repo/preview", getRepositoryPreview);

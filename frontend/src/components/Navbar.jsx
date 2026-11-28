@@ -77,7 +77,7 @@ export default function Navbar() {
   };
 
   return (
-    <header className="sticky top-0 z-50 px-3 pt-3 sm:px-4 sm:pt-4">
+    <header className="fixed inset-x-0 top-0 z-50 px-3 pt-3 sm:px-4 sm:pt-4">
       {/* Skip navigation */}
       <a
         href="#main-content"
@@ -202,10 +202,10 @@ export default function Navbar() {
         <div
           id="mobile-menu"
           aria-hidden={!menuOpen}
-          className={`overflow-hidden border-t border-white/10 transition-[max-height,opacity] duration-300 ease-out motion-reduce:transition-none md:hidden ${
+          className={`border-t border-white/10 transition-[max-height,opacity] duration-300 ease-out motion-reduce:transition-none md:hidden ${
             menuOpen
-              ? "max-h-[400px] opacity-100"
-              : "pointer-events-none max-h-0 border-t-transparent opacity-0"
+              ? "max-h-[calc(100dvh-5.5rem)] overflow-x-hidden overflow-y-auto opacity-100 sm:max-h-[calc(100dvh-5.75rem)]"
+              : "pointer-events-none max-h-0 overflow-hidden border-t-transparent opacity-0"
           }`}
         >
           <div className="space-y-5 px-4 py-5 sm:px-6">
@@ -263,7 +263,7 @@ export default function Navbar() {
                 target="_blank"
                 rel="noopener noreferrer"
                 tabIndex={menuOpen ? 0 : -1}
-                className={`flex flex-1 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-blue-200 transition-colors duration-200 hover:border-blue-400/40 hover:bg-blue-500/10 hover:text-white ${FOCUS_RING}`}
+                className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-blue-200 transition-colors duration-200 hover:border-blue-400/40 hover:bg-blue-500/10 hover:text-white ${FOCUS_RING}`}
               >
                 <Github size={17} />
                 GitHub
@@ -273,7 +273,7 @@ export default function Navbar() {
                 type="button"
                 tabIndex={menuOpen ? 0 : -1}
                 onClick={handleLogin}
-                className={`flex flex-1 items-center justify-center gap-2 rounded-xl border border-blue-400/25 bg-blue-500/10 px-4 py-3 text-sm font-semibold text-blue-100 transition-colors duration-200 hover:border-blue-400/50 hover:bg-blue-500/20 hover:text-white ${FOCUS_RING}`}
+                className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-blue-400/25 bg-blue-500/10 px-4 py-3 text-sm font-semibold text-blue-100 transition-colors duration-200 hover:border-blue-400/50 hover:bg-blue-500/20 hover:text-white ${FOCUS_RING}`}
               >
                 <LogIn size={17} />
                 Login

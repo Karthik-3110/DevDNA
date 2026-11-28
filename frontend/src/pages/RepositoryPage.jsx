@@ -3,15 +3,21 @@ import {
   BarChart3,
   BookOpen,
   CalendarDays,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Download,
   ExternalLink,
   Eye,
+  FileCode2,
   FolderOpen,
   GitBranch,
   GitFork,
   Network,
+  Plus,
+  Minus,
   Star,
+  Users,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -22,10 +28,11 @@ import ArchitecturePanel from "../components/ArchitecturePanel";
 import FileTree from "../components/FileTree";
 import ReadmeViewer from "../components/ReadmeViewer";
 import SiteLayout from "../components/SiteLayout";
-import { ErrorState, Skeleton } from "../components/UIStates";
+import { EmptyState, ErrorState, Skeleton } from "../components/UIStates";
 import {
   fetchBranches,
   fetchRepository,
+  fetchRepositoryActivity,
   fetchRepositoryContents,
   repositoryDownloadUrl,
 } from "../lib/githubApi";
@@ -432,16 +439,14 @@ export default function RepositoryPage() {
   return (
     <SiteLayout showFooter={false}>
       <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
-        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-7xl px-3 py-5 sm:px-6 sm:py-8 lg:px-8">
 
           {/* =================================================
               BACK BUTTON
           ================================================= */}
 
           <Link
-            to={`/dashboard?user=${encodeURIComponent(
-              owner
-            )}`}
+            to={`/dashboard?user=${encodeURIComponent(owner)}&section=repositories`}
             className="group inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
           >
             <ArrowLeft
@@ -449,7 +454,7 @@ export default function RepositoryPage() {
               className="transition-transform duration-200 group-hover:-translate-x-1"
             />
 
-            Back to @{owner}
+            Back to repositories
           </Link>
 
           {/* =================================================
@@ -462,7 +467,7 @@ export default function RepositoryPage() {
             {/* Decorative glow */}
             <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-blue-100/60 blur-3xl" />
 
-            <div className="relative p-5 sm:p-7">
+            <div className="relative p-4 sm:p-7">
 
               <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
 
@@ -483,7 +488,7 @@ export default function RepositoryPage() {
                     </span>
                   </div>
 
-                  <h1 className="mt-3 break-words text-3xl font-extrabold tracking-tight text-slate-950 sm:text-4xl">
+                  <h1 className="mt-3 break-words text-2xl font-extrabold tracking-tight text-slate-950 sm:text-4xl">
                     {repository.name}
                   </h1>
 
@@ -498,19 +503,19 @@ export default function RepositoryPage() {
 
                 </div>
 
-                <div className="flex w-fit flex-wrap gap-2">
+                <div className="flex w-full flex-wrap gap-2 sm:w-fit">
                   <a
                     href={repository.htmlUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="group inline-flex shrink-0 items-center gap-2 rounded-xl bg-[#10284B] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-blue-700 hover:shadow-[0_8px_20px_rgba(37,99,235,0.22)] active:scale-95"
+                    className="group inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#10284B] px-3 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-blue-700 hover:shadow-[0_8px_20px_rgba(37,99,235,0.22)] active:scale-95 sm:flex-none sm:px-4"
                   >
                     <span>Open on GitHub</span>
                     <ExternalLink size={15} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </a>
                   <a
                     href={repositoryDownloadUrl(owner, repo, "", { branch })}
-                    className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 sm:flex-none sm:px-3.5"
                   >
                     <Download size={15} /> Download repository
                   </a>
@@ -662,7 +667,11 @@ export default function RepositoryPage() {
 
           {activeTab === "activity" && (
             <ActivityPanel
+              owner={owner}
+              repo={repo}
               repository={repository}
+              branch={branch}
+              branches={branches}
             />
           )}
 
@@ -782,7 +791,7 @@ function Overview({
 }
 
 /* =========================================================
-   CODE SECTION
+   CODE SECTION — fixed-height IDE workspace
    ========================================================= */
 
 function CodeSection(props) {
@@ -807,13 +816,34 @@ function CodeSection(props) {
     setFilesOpen,
     onViewArchitecture,
   } = props;
+
   const storageKey = `devdna:code-mode:${owner}/${repo}`;
-  const [viewMode, setViewMode] = useState(() => sessionStorage.getItem(storageKey) || "code");
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      const saved = window.sessionStorage.getItem(storageKey);
+      return ["code", "preview", "split"].includes(saved) ? saved : "code";
+    } catch {
+      return "code";
+    }
+  });
+
   const preview = getPreviewEligibility(fileResult);
 
   useEffect(() => {
-    // Candidacy only. The full preview pipeline diagnostic lives in the preview
-    // panel itself, where each build stage is reported.
+    if (!preview.supported && viewMode !== "code") {
+      setViewMode("code");
+    }
+  }, [preview.supported, viewMode]);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(storageKey, viewMode);
+    } catch {
+      // The selected view still works when session storage is unavailable.
+    }
+  }, [storageKey, viewMode]);
+
+  useEffect(() => {
     if (import.meta.env.DEV && fileResult) {
       console.info("Preview candidacy", {
         file: fileResult.file?.path,
@@ -833,86 +863,61 @@ function CodeSection(props) {
 
   function changeViewMode(mode) {
     setViewMode(mode);
-    sessionStorage.setItem(storageKey, mode);
   }
 
-  useEffect(() => {
-    if (!preview.supported && viewMode !== "code") setViewMode("code");
-  }, [preview.supported, viewMode]);
+  const downloadFileUrl = selectedPath
+    ? repositoryDownloadUrl(owner, repo, "file", {
+        path: selectedPath,
+        branch,
+      })
+    : null;
+
+  const showCode = viewMode === "code" || viewMode === "split";
+  const showPreview = preview.supported && (viewMode === "preview" || viewMode === "split");
 
   return (
-    <div className="mt-6">
-
-      {/* Code toolbar */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-
-        {/* Breadcrumbs */}
-        <div className="min-h-6 min-w-0 text-sm text-slate-500">
+    <section className="mt-6 min-w-0">
+      {/* Workspace controls */}
+      <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="min-h-6 min-w-0 flex-1 text-sm text-slate-500">
           {breadcrumbs.length ? (
-            <div className="flex min-w-0 flex-wrap items-center">
-              {breadcrumbs.map(
-                (item, index) => (
-                  <span
-                    key={`${item}-${index}`}
-                    className={
-                      index ===
-                      breadcrumbs.length - 1
-                        ? "font-bold text-slate-800"
-                        : ""
-                    }
-                  >
-                    {index ? (
-                      <span className="mx-1.5 text-slate-300">
-                        /
-                      </span>
-                    ) : null}
-
-                    {item}
-                  </span>
-                )
-              )}
+            <div className="flex min-w-0 flex-wrap items-center gap-y-1">
+              {breadcrumbs.map((item, index) => (
+                <span
+                  key={`${item}-${index}`}
+                  className={index === breadcrumbs.length - 1 ? "font-bold text-slate-800" : "text-slate-500"}
+                >
+                  {index > 0 && <span className="mx-1.5 text-slate-300">/</span>}
+                  {item}
+                </span>
+              ))}
             </div>
           ) : (
             "Select a file to inspect its source"
           )}
         </div>
 
-        {/* Controls */}
-        <div className="flex items-center gap-2">
-
+        <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto">
           <button
             type="button"
-            onClick={() =>
-              setFilesOpen(
-                (open) => !open
-              )
-            }
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95 lg:hidden"
+            onClick={() => setFilesOpen((open) => !open)}
+            aria-expanded={filesOpen}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95 sm:flex-none lg:hidden"
           >
             <FolderOpen size={16} />
-            Files
+            {filesOpen ? "Hide files" : "Files"}
           </button>
 
-          <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-blue-200">
-            <GitBranch
-              size={16}
-              className="text-blue-700"
-            />
-
-            <span className="hidden sm:inline">
-              Branch
-            </span>
-
+          <label className="inline-flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 sm:flex-none">
+            <GitBranch size={16} className="text-blue-700" />
+            <span className="hidden sm:inline">Branch</span>
             <select
               value={branch}
               onChange={changeBranch}
-              className="max-w-[150px] cursor-pointer bg-transparent text-sm font-semibold text-slate-800 outline-none"
+              className="min-w-0 flex-1 cursor-pointer bg-transparent text-sm font-semibold text-slate-800 outline-none sm:max-w-[150px]"
             >
               {branches.map((item) => (
-                <option
-                  key={item.name}
-                  value={item.name}
-                >
+                <option key={item.name} value={item.name}>
                   {item.name}
                 </option>
               ))}
@@ -921,62 +926,135 @@ function CodeSection(props) {
         </div>
       </div>
 
+      {/* Code / Preview / Split and download toolbar */}
       {fileResult && !fileLoading && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
           <div className="flex items-center gap-1">
-            <button type="button" onClick={() => changeViewMode("code")} className={`rounded-lg px-3 py-1.5 text-sm font-bold ${viewMode === "code" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}>Code</button>
-            {preview.supported && <><button type="button" onClick={() => changeViewMode("preview")} className={`rounded-lg px-3 py-1.5 text-sm font-bold ${viewMode === "preview" ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}>Preview</button><button type="button" onClick={() => changeViewMode("split")} className={`rounded-lg px-3 py-1.5 text-sm font-bold ${viewMode === "split" ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}>Split</button></>}
+            <button
+              type="button"
+              onClick={() => changeViewMode("code")}
+              aria-pressed={viewMode === "code"}
+              className={`rounded-lg px-3 py-1.5 text-sm font-bold transition ${viewMode === "code" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+            >
+              Code
+            </button>
+
+            {preview.supported && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => changeViewMode("preview")}
+                  aria-pressed={viewMode === "preview"}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition ${viewMode === "preview" ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                >
+                  Preview
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => changeViewMode("split")}
+                  aria-pressed={viewMode === "split"}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition ${viewMode === "split" ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                >
+                  Split
+                </button>
+              </>
+            )}
           </div>
-          <a href={repositoryDownloadUrl(owner, repo, "file", { path: selectedPath, branch })} className="inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"><Download size={15} /> Download</a>
+
+          {downloadFileUrl && (
+            <a
+              href={downloadFileUrl}
+              className="inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"
+            >
+              <Download size={15} /> Download
+            </a>
+          )}
         </div>
       )}
 
-      {/* Code Explorer */}
-      <div className="overflow-hidden rounded-[24px] border border-slate-700 bg-[#0D1117] shadow-[0_18px_45px_rgba(15,23,42,0.16)] lg:grid lg:grid-cols-[300px_minmax(0,1fr)]">
-
-        {/* File Explorer */}
+      {/* Fixed-height IDE workspace. All panes scroll internally. */}
+      <div className="flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-slate-200 bg-white shadow-[0_18px_45px_rgba(15,23,42,0.12)] sm:rounded-[24px] lg:grid lg:h-[72vh] lg:min-h-[520px] lg:max-h-[760px] lg:grid-cols-[300px_minmax(0,1fr)] lg:items-stretch">
+        {/* File explorer: dark background continues to the bottom of the pane. */}
         <aside
-          className={`${
-            filesOpen
-              ? "block"
-              : "hidden"
-          } max-h-[64vh] overflow-auto border-b border-slate-700 bg-[#161B22] p-2 lg:block lg:border-b-0 lg:border-r`}
+          className={`${filesOpen ? "flex" : "hidden"} h-[34vh] min-h-[220px] max-h-[320px] min-w-0 flex-col overflow-hidden border-b border-slate-700 bg-[#161b22] lg:flex lg:h-full lg:min-h-0 lg:max-h-none lg:border-b-0 lg:border-r`}
         >
-          <div className="flex items-center justify-between px-2 py-2">
+          <div className="flex shrink-0 items-center justify-between border-b border-white/5 px-4 py-3">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
               Explorer
             </p>
-
             <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
               Files
             </span>
           </div>
 
-          <FileTree
-            items={
-              directoryEntries[""] || []
-            }
-            loading={loadingPaths.has("")}
-            error={treeError}
-            expandedPaths={expandedPaths}
-            directoryEntries={
-              directoryEntries
-            }
-            loadingPaths={loadingPaths}
-            selectedPath={selectedPath}
-            onToggleFolder={toggleFolder}
-            onSelectFile={selectFile}
-            onDownloadFolder={(path) => { window.location.assign(repositoryDownloadUrl(owner, repo, "folder", { path, branch })); }}
-          />
+          {/* Scroll the tree only; keep the explorer header fixed. */}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#161b22] p-2 [scrollbar-color:#475569_#161b22] [scrollbar-width:thin]">
+            <FileTree
+              items={directoryEntries[""] || []}
+              loading={loadingPaths.has("")}
+              error={treeError}
+              expandedPaths={expandedPaths}
+              directoryEntries={directoryEntries}
+              loadingPaths={loadingPaths}
+              selectedPath={selectedPath}
+              onToggleFolder={toggleFolder}
+              onSelectFile={selectFile}
+              onDownloadFolder={(path) => {
+                window.location.assign(
+                  repositoryDownloadUrl(owner, repo, "folder", { path, branch })
+                );
+              }}
+            />
+          </div>
         </aside>
 
-        {/* Code Viewer */}
-        <div className={`min-w-0 ${viewMode === "split" && preview.supported ? "lg:grid lg:grid-cols-2" : ""}`}>
-          {viewMode !== "preview" && <CodeViewer fileResult={fileResult} loading={fileLoading} error={fileError} />}
-          {viewMode !== "code" && <LivePreview fileResult={fileResult} owner={owner} repo={repo} branch={branch} onOpenCode={() => changeViewMode("code")} onViewArchitecture={onViewArchitecture} />}
+        {/* Right workspace column */}
+        <div className="h-[62svh] min-h-[360px] max-h-[620px] min-w-0 overflow-hidden bg-white sm:h-[72vh] sm:min-h-[520px] sm:max-h-[760px] lg:h-full lg:min-h-0 lg:max-h-none">
+          {viewMode === "split" && showCode && showPreview ? (
+            <div className="grid h-full min-h-0 min-w-0 grid-cols-1 overflow-hidden lg:grid-cols-2">
+              <div className="h-[50%] min-h-0 min-w-0 overflow-hidden lg:h-full">
+                <CodeViewer
+                  fileResult={fileResult}
+                  loading={fileLoading}
+                  error={fileError}
+                  fillHeight
+                />
+              </div>
+
+              <div className="h-[50%] min-h-0 min-w-0 overflow-hidden border-t border-slate-200 lg:h-full lg:border-l lg:border-t-0">
+                <LivePreview
+                  fileResult={fileResult}
+                  owner={owner}
+                  repo={repo}
+                  branch={branch}
+                  onOpenCode={() => changeViewMode("code")}
+                  onViewArchitecture={onViewArchitecture}
+                  fillHeight
+                />
+              </div>
+            </div>
+          ) : showPreview ? (
+            <LivePreview
+              fileResult={fileResult}
+              owner={owner}
+              repo={repo}
+              branch={branch}
+              onOpenCode={() => changeViewMode("code")}
+              onViewArchitecture={onViewArchitecture}
+              fillHeight
+            />
+          ) : (
+            <CodeViewer
+              fileResult={fileResult}
+              loading={fileLoading}
+              error={fileError}
+              fillHeight
+            />
+          )}
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -984,46 +1062,166 @@ function CodeSection(props) {
    ACTIVITY PANEL
    ========================================================= */
 
-function ActivityPanel({ repository }) {
+function inputDate(daysAgo = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() - daysAgo);
+  return date.toISOString().slice(0, 10);
+}
+
+function formatDateTime(value) {
+  if (!value) return "Unknown";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function activityDay(value) {
+  return value ? new Date(`${value}T00:00:00.000Z`) : null;
+}
+
+function buildHeatmap(days, since, until) {
+  const counts = new Map(days.map((day) => [day.date, day.count]));
+  const end = activityDay(until) || new Date();
+  const start = activityDay(since) || new Date(end.getTime() - 364 * 24 * 60 * 60 * 1000);
+  const first = new Date(start);
+  first.setUTCDate(first.getUTCDate() - first.getUTCDay());
+  const cells = [];
+  for (const date = new Date(first); date <= end; date.setUTCDate(date.getUTCDate() + 1)) {
+    const key = date.toISOString().slice(0, 10);
+    cells.push({ date: key, count: date < start ? null : (counts.get(key) || 0) });
+  }
+  return cells;
+}
+
+function ActivityPanel({ owner, repo, repository, branch, branches }) {
+  const [form, setForm] = useState(() => ({ branch: branch || "", contributor: "", since: inputDate(364), until: inputDate() }));
+  const [filters, setFilters] = useState(() => ({ branch: branch || "", contributor: "", since: inputDate(364), until: inputDate(), page: 1 }));
+  const [activity, setActivity] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [expanded, setExpanded] = useState(new Set());
+
+  useEffect(() => {
+    setForm((current) => current.branch ? current : { ...current, branch: branch || "" });
+    setFilters((current) => current.branch ? current : { ...current, branch: branch || "" });
+  }, [branch]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    fetchRepositoryActivity(owner, repo, filters, { signal: controller.signal })
+      .then((result) => {
+        setActivity(result);
+        setExpanded(new Set());
+      })
+      .catch((loadError) => {
+        if (loadError.name !== "AbortError") setError(getProfileErrorMessage(loadError, "Unable to load repository activity."));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [owner, repo, filters, reloadKey]);
+
+  const applyFilters = (event) => {
+    event.preventDefault();
+    setFilters({ ...form, page: 1 });
+  };
+
+  const resetFilters = () => {
+    const next = { branch: branch || "", contributor: "", since: inputDate(364), until: inputDate() };
+    setForm(next);
+    setFilters({ ...next, page: 1 });
+  };
+
+  const setPage = (page) => setFilters((current) => ({ ...current, page }));
+  const toggleCommit = (sha) => setExpanded((current) => {
+    const next = new Set(current);
+    if (next.has(sha)) next.delete(sha); else next.add(sha);
+    return next;
+  });
+
+  const summary = activity?.summary;
+  const heatmap = buildHeatmap(activity?.days || [], filters.since, filters.until);
+  const maxDayCount = Math.max(1, ...(activity?.days || []).map((day) => day.count));
+  const groupedCommits = (activity?.commits || []).reduce((groups, commit) => {
+    const key = commit.date ? commit.date.slice(0, 10) : "Unknown date";
+    (groups[key] ||= []).push(commit);
+    return groups;
+  }, {});
+
   return (
-    <div className="mt-6 rounded-[24px] border border-slate-200 bg-white p-6 shadow-sm transition-all duration-300 hover:border-blue-200 hover:shadow-[0_12px_35px_rgba(37,99,235,0.07)]">
+    <section className="mt-6 space-y-6">
+      <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+          <div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50"><CalendarDays className="text-blue-700" size={21} /></div>
+            <h2 className="mt-4 text-2xl font-extrabold text-slate-950">Repository activity</h2>
+            <p className="mt-1 text-sm leading-6 text-slate-600">Commit history from GitHub for {repository.fullName || `${owner}/${repo}`}.</p>
+          </div>
+          {activity?.cache?.stale ? <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">Showing cached GitHub activity</span> : null}
+        </div>
 
-      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50">
-        <CalendarDays
-          className="text-blue-700"
-          size={21}
-        />
+        <form onSubmit={applyFilters} className="mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-end">
+          <label className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Branch
+            <select value={form.branch} onChange={(event) => setForm({ ...form, branch: event.target.value })} className="mt-1.5 h-10 w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
+              <option value="">Default branch</option>
+              {branches.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Contributor
+            <select value={form.contributor} onChange={(event) => setForm({ ...form, contributor: event.target.value })} className="mt-1.5 h-10 w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
+              <option value="">All contributors</option>
+              {(activity?.contributors || []).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+            </select>
+          </label>
+          <div className="flex gap-2">
+            <button type="submit" className="h-10 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white transition hover:bg-blue-800">Apply</button>
+            <button type="button" onClick={resetFilters} className="h-10 rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-50">Reset</button>
+          </div>
+        </form>
       </div>
 
-      <h2 className="mt-4 text-2xl font-extrabold text-slate-950">
-        Repository activity
-      </h2>
+      {loading && !activity ? <ActivitySkeleton /> : null}
+      {error ? <ErrorState title="Activity unavailable" message={error} onRetry={() => setReloadKey((key) => key + 1)} /> : null}
 
-      <p className="mt-2 text-slate-600">
-        Created{" "}
-        <strong className="text-slate-800">
-          {formatDate(
-            repository.createdAt
-          )}
-        </strong>{" "}
-        and last updated{" "}
-        <strong className="text-slate-800">
-          {formatDate(
-            repository.updatedAt
-          )}
-        </strong>
-        .
-      </p>
+      {activity && !error ? <>
+        <p className="rounded-2xl border border-blue-100 bg-blue-50/60 px-5 py-4 text-sm leading-6 text-slate-700">A live view of the last 12 months of commits on {filters.branch || "the default branch"}{filters.contributor ? ` by ${filters.contributor}` : ""}.</p>
+        {activity.historyTruncated ? <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">GitHub returned the first 5,000 commits for this filter. Apply a branch or contributor filter for complete totals.</p> : null}
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <ActivityStat icon={FileCode2} label="Total commits" value={summary.totalCommits.toLocaleString()} />
+          <ActivityStat icon={CalendarDays} label="Active days" value={summary.activeDays.toLocaleString()} />
+          <ActivityStat icon={Users} label="Contributors" value={summary.contributors.toLocaleString()} />
+          <ActivityStat icon={GitBranch} label="Last commit" value={summary.lastCommit ? formatDate(summary.lastCommit) : "None"} small />
+        </div>
 
-      <div className="mt-5 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-        <p className="text-sm leading-6 text-slate-600">
-          Commit and pull request history is
-          not loaded in this explorer, so no
-          activity totals are inferred.
-        </p>
-      </div>
-    </div>
+        <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+          <div className="flex flex-wrap items-baseline justify-between gap-2"><div><h3 className="text-lg font-extrabold text-slate-950">Contribution activity</h3><p className="mt-1 text-sm text-slate-500">{summary.totalCommits.toLocaleString()} commits across {summary.activeDays.toLocaleString()} active days.</p></div><div className="flex items-center gap-1 text-xs text-slate-500"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <span key={level} className={`h-3 w-3 rounded-sm ${heatmapClass(level)}`} />)}<span>More</span></div></div>
+          <div className="mt-5 overflow-x-auto pb-1"><div className="grid min-w-[720px] w-full grid-flow-col grid-rows-7 auto-cols-fr gap-1.5" aria-label="GitHub-style commit heatmap">{heatmap.map((cell) => <span key={cell.date} title={cell.count === null ? "Outside selected range" : `${cell.count} commit${cell.count === 1 ? "" : "s"} on ${formatDate(cell.date)}`} className={`aspect-square w-full rounded-[4px] ${cell.count === null ? "bg-transparent" : heatmapClass(Math.ceil((cell.count / maxDayCount) * 4))}`} />)}</div></div>
+        </div>
+
+        {!activity.commits.length ? <EmptyState title="No commits found" message="Try a different branch or contributor." /> : <div className="flex h-[560px] flex-col overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm sm:h-[680px]"><div className="shrink-0 border-b border-slate-100 px-5 py-5 sm:px-6"><h3 className="text-lg font-extrabold text-slate-950">Commits</h3><p className="mt-1 text-sm text-slate-500">Newest first. Expand a commit to review its changed files.</p></div><div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">{Object.entries(groupedCommits).map(([date, commits]) => <div key={date} className="px-5 py-5 sm:px-6"><h4 className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">{date === "Unknown date" ? date : formatDate(date)}</h4><div className="space-y-3">{commits.map((commit) => <CommitRow key={commit.sha} commit={commit} open={expanded.has(commit.sha)} onToggle={() => toggleCommit(commit.sha)} />)}</div></div>)}</div>
+          {activity.pagination.totalPages > 1 ? <div className="flex items-center justify-between border-t border-slate-100 px-5 py-4 sm:px-6"><span className="text-sm text-slate-500">Page {activity.pagination.page} of {activity.pagination.totalPages}</span><div className="flex gap-2"><button type="button" disabled={!activity.pagination.hasPreviousPage || loading} onClick={() => setPage(filters.page - 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40">Previous</button><button type="button" disabled={!activity.pagination.hasNextPage || loading} onClick={() => setPage(filters.page + 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40">Next</button></div></div> : null}
+        </div>}
+      </> : null}
+    </section>
   );
+}
+
+function heatmapClass(level) {
+  return ["bg-slate-100", "bg-emerald-200", "bg-emerald-300", "bg-emerald-500", "bg-emerald-700"][Math.max(0, Math.min(4, level))];
+}
+
+function ActivityStat({ icon: Icon, label, value, small = false }) {
+  return <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><Icon size={18} /></span><div className="min-w-0"><p className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">{label}</p><p className={`mt-0.5 truncate font-extrabold text-slate-950 ${small ? "text-base" : "text-2xl"}`}>{value}</p></div></div></div>;
+}
+
+function ActivitySkeleton() {
+  return <><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-24 rounded-2xl" />)}</div><Skeleton className="h-48 rounded-[24px]" /><Skeleton className="h-80 rounded-[24px]" /></>;
+}
+
+function CommitRow({ commit, open, onToggle }) {
+  return <article className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="break-words font-semibold text-slate-900">{commit.message}</p><div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">{commit.author.avatarUrl ? <img src={commit.author.avatarUrl} alt="" className="h-5 w-5 rounded-full" /> : null}<span>{commit.author.name}</span><span>{formatDateTime(commit.date)}</span><code className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-700">{commit.shortSha}</code></div></div><button type="button" onClick={onToggle} aria-expanded={open} className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:border-blue-200 hover:text-blue-700">{open ? <>Hide details <ChevronUp size={15} /></> : <>View changes <ChevronDown size={15} /></>}</button></div><div className="mt-3 flex flex-wrap gap-3 text-xs font-semibold"><span className="text-slate-600">{commit.changedFiles} file{commit.changedFiles === 1 ? "" : "s"} changed</span><span className="inline-flex items-center gap-1 text-emerald-700"><Plus size={13} />{commit.additions}</span><span className="inline-flex items-center gap-1 text-rose-700"><Minus size={13} />{commit.deletions}</span></div>{open ? <div className="mt-4 border-t border-slate-200 pt-4"><div className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">{commit.files.length ? commit.files.map((file) => <div key={file.filename} className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-xs last:border-0"><code className="min-w-0 break-all text-slate-700">{file.filename}</code><span className="shrink-0 text-slate-500">+{file.additions} −{file.deletions}</span></div>) : <p className="px-3 py-3 text-sm text-slate-500">No changed file details are available from GitHub.</p>}</div>{commit.htmlUrl ? <a href={commit.htmlUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 hover:text-blue-900">View commit on GitHub <ExternalLink size={14} /></a> : null}</div> : null}</article>;
 }
 
 /* =========================================================

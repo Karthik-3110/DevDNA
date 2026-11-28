@@ -64,11 +64,11 @@ export default function ComparePage() {
   return (
     <SiteLayout showFooter={false}>
       <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <p className="text-sm font-semibold uppercase tracking-[0.2em] text-blue-700">
             Side by side
           </p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-950">
+          <h1 className="mt-2 text-2xl font-semibold text-slate-950 sm:text-3xl">
             Compare two GitHub profiles
           </h1>
           <p className="mt-3 max-w-2xl text-slate-600">
@@ -117,7 +117,7 @@ export default function ComparePage() {
               </div>
 
               <div className="overflow-x-auto">
-                <table className="min-w-full text-left text-sm">
+                <table className="min-w-[620px] text-left text-sm">
                   <thead className="bg-slate-100/90">
                     <tr>
                       <th className="px-6 py-4 font-semibold text-slate-900">Field</th>

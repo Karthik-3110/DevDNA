@@ -39,6 +39,7 @@ const COLOR_MARKERS = ["bg-[#174A91]", "bg-[#2563EB]", "bg-[#4388F5]", "bg-[#75A
 const PANEL =
   "rounded-2xl border border-slate-200/90 bg-white shadow-[0_5px_24px_rgba(15,35,70,0.045)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_16px_36px_rgba(37,99,235,0.08)] motion-reduce:transition-none";
 const EYEBROW = "text-[10px] font-bold uppercase tracking-[0.19em] text-blue-700";
+const DASHBOARD_SECTIONS = new Set(["overview", "repositories", "activity"]);
 
 const sorters = {
   updated: (a, b) => new Date(b.updatedAt || b.updated_at || 0) - new Date(a.updatedAt || a.updated_at || 0),
@@ -74,6 +75,7 @@ export default function DashboardPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const selectedUser = searchParams.get("user") || "octocat";
+  const requestedSection = searchParams.get("section");
 
   const [profile, setProfile] = useState(null);
   const [repositories, setRepositories] = useState([]);
@@ -81,7 +83,9 @@ export default function DashboardPage() {
   const [repositoriesLoading, setRepositoriesLoading] = useState(true);
   const [error, setError] = useState("");
   const [repositoriesError, setRepositoriesError] = useState("");
-  const [activeSection, setActiveSection] = useState("overview");
+  const [activeSection, setActiveSection] = useState(() => (
+    DASHBOARD_SECTIONS.has(requestedSection) ? requestedSection : "overview"
+  ));
   const [repoQuery, setRepoQuery] = useState("");
   const [language, setLanguage] = useState("All");
   const [sort, setSort] = useState("updated");
@@ -238,7 +242,7 @@ export default function DashboardPage() {
   return (
     <SiteLayout showFooter={false}>
       <div className="min-h-[calc(100vh-80px)] bg-[radial-gradient(ellipse_at_top_left,_rgba(219,234,254,0.65),_transparent_38%),linear-gradient(180deg,#f7faff_0%,#f2f6fc_100%)]">
-        <div className="mx-auto flex max-w-[1600px] items-start gap-5 px-3 pt-2 pb-5 sm:px-5 sm:pt-3 lg:gap-7 lg:px-6 lg:pt-4 lg:pb-7">
+        <div className="mx-auto flex max-w-[1600px] flex-col items-start gap-5 px-3 pt-2 pb-5 sm:px-5 sm:pt-3 lg:flex-row lg:gap-7 lg:px-6 lg:pt-4 lg:pb-7">
           <DashboardSidebar
             activeSection={activeSection}
             onChange={changeSection}
@@ -248,7 +252,7 @@ export default function DashboardPage() {
             displayName={profile?.name}
           />
 
-          <main id="main-content" className="min-w-0 flex-1">
+          <main id="main-content" className="w-full min-w-0 flex-1">
             <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">

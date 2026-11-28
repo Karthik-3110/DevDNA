@@ -1,35 +1,194 @@
-function has(files, expression) { return files.some((file) => expression.test(file.path) || expression.test(file.content)); }
-function node(id, label, type, role, extra = {}) { return { id, label, type, role, confidence: extra.confidence || "high", ...extra }; }
-function edge(source, target, relationship, confidence = "high") { return { id: `${source}-${target}`, source, target, relationship, confidence }; }
 
-function buildApplicationFlow({ files, technologies, entries, components }) {
-  const frontend = components.has("frontend") || technologies.some((item) => ["React", "Next.js", "Vue", "Angular"].includes(item));
-  const backend = components.has("backend") || technologies.some((item) => ["Express", "FastAPI", "Django", "Spring Boot", "Fastify", "Koa"].includes(item));
-  const clientApi = has(files, /\/api\//i);
-  const serverApi = has(files, /(?:app|router)\.(?:use|get|post|put|delete|patch)\s*\(/i);
-  const controllerFile = files.find((file) => /controllers?\//i.test(file.path));
-  const logicFile = files.find((file) => /(?:utils?|services?|analy[sz]er|processor)\//i.test(file.path));
-  const database = technologies.find((item) => ["MongoDB", "PostgreSQL", "Firebase", "Prisma", "Sequelize"].includes(item));
-  const external = technologies.find((item) => ["GitHub API", "Firebase"].includes(item));
-  const dashboardFile = files.find((file) => /(?:dashboard|home|profile|app)\.(jsx|tsx|js|ts)$/i.test(file.path));
-  const nodes = []; const edges = [];
-  const add = (item) => { nodes.push(item); return item.id; };
-  let previous = "";
-  if (frontend) previous = add(node("flow-start", "Start", "start", "Application entry", { confidence: "medium" }));
-  if (frontend) { const id = add(node("flow-user", "User", "user", "Uses the detected web interface", { confidence: "medium" })); if (previous) edges.push(edge(previous, id, "starts")); previous = id; }
-  if (frontend) { const entry = entries.find((item) => /\.(jsx|tsx)$/i.test(item.path)) || dashboardFile; const id = add(node("flow-frontend", technologies.includes("React") ? "React Frontend" : "Frontend", "frontend", "Presentation layer", { path: entry?.path || "", confidence: entry ? "high" : "medium" })); if (previous) edges.push(edge(previous, id, "uses")); previous = id; }
-  if (clientApi && serverApi) { const id = add(node("flow-api", "API Request", "api", "Detected /api request boundary", { confidence: "high" })); if (previous) edges.push(edge(previous, id, "request")); previous = id; }
-  if (backend) { const entry = entries.find((item) => /(?:server|app|main|index)\.(js|ts|py|go|java)$/i.test(item.path)); const id = add(node("flow-backend", technologies.find((item) => ["Express", "FastAPI", "Django", "Spring Boot", "Fastify", "Koa"].includes(item)) || "Backend", "backend", "Backend application", { path: entry?.path || "", confidence: entry ? "high" : "medium" })); if (previous) edges.push(edge(previous, id, "handles")); previous = id; }
-  if (controllerFile) { const id = add(node("flow-controller", "Controller", "controller", "Handles detected route requests", { path: controllerFile.path })); if (previous) edges.push(edge(previous, id, "dispatches")); previous = id; }
-  if (logicFile) { const id = add(node("flow-logic", /analy[sz]er/i.test(logicFile.path) ? "Analyzer" : "Business Logic", "logic", "Processes application data", { path: logicFile.path })); if (previous) edges.push(edge(previous, id, "processes")); previous = id; }
-  const sources = [];
-  if (database) sources.push(node("flow-database", database, "database", "Detected data technology"));
-  if (external && external !== database) sources.push(node("flow-external", external, "external", "Detected external service"));
-  const returnSources = [];
-  if (sources.length === 1) { const id = add(sources[0]); if (previous) edges.push(edge(previous, id, "uses")); previous = id; returnSources.push(id); }
-  if (sources.length > 1) { sources.forEach((source) => { const id = add(source); if (previous) edges.push(edge(previous, id, "uses")); returnSources.push(id); }); }
-  if (frontend && backend && (clientApi || serverApi)) { const response = add(node("flow-response", "Response", "response", "Returns the detected API result", { confidence: "medium" })); (returnSources.length ? returnSources : [previous]).filter(Boolean).forEach((source) => edges.push(edge(source, response, "returns", "medium"))); const result = add(node("flow-result", dashboardFile ? "Frontend Dashboard" : "Frontend UI", "frontend", "Displays the result", { path: dashboardFile?.path || "", confidence: dashboardFile ? "high" : "medium" })); edges.push(edge(response, result, "renders", "medium")); add(node("flow-end", "End", "end", "User-facing result", { confidence: "medium" })); edges.push(edge(result, "flow-end", "completes", "medium")); }
-  return { nodes, edges };
+const cleanId = (value) =>
+  String(value || "").replace(/[^a-zA-Z0-9_-]/g, "-");
+
+/**
+ * Build System View from verified repository import relationships.
+ *
+ * groups:
+ *   [{ id, label, type, role, files: ["src/App.jsx"] }]
+ *
+ * dependencies:
+ *   [{ source, target, importSpecifier, importKind }]
+ *
+ * fileById:
+ *   Map of file IDs to analyzed file objects.
+ *
+ * Edge direction:
+ *   Importing group -> Imported group
+ */
+function buildApplicationFlow({
+  groups = [],
+  dependencies = [],
+  fileById = new Map(),
+} = {}) {
+  const safeGroups = Array.isArray(groups) ? groups : [];
+  const safeDependencies = Array.isArray(dependencies)
+    ? dependencies
+    : [];
+
+  const safeFileById =
+    fileById instanceof Map ? fileById : new Map();
+
+  // Map every repository file to its architecture group.
+  const groupByFilePath = new Map();
+
+  safeGroups.forEach((group) => {
+    if (!group?.id || !Array.isArray(group.files)) return;
+
+    group.files.forEach((filePath) => {
+      if (
+        typeof filePath === "string" &&
+        filePath.length > 0 &&
+        !groupByFilePath.has(filePath)
+      ) {
+        groupByFilePath.set(filePath, group.id);
+      }
+    });
+  });
+
+  // Aggregate verified imports between architecture groups.
+  const groupedEdges = new Map();
+
+  const internalImportCounts = new Map(
+    safeGroups.map((group) => [group.id, 0])
+  );
+
+  safeDependencies.forEach((dependency) => {
+    const importer = safeFileById.get(dependency?.source);
+    const imported = safeFileById.get(dependency?.target);
+
+    // Both endpoints must exist in the analyzed repository.
+    if (!importer?.path || !imported?.path) return;
+
+    const sourceGroup = groupByFilePath.get(importer.path);
+    const targetGroup = groupByFilePath.get(imported.path);
+
+    if (!sourceGroup || !targetGroup) return;
+
+    // Same-group imports are real, but don't create a cross-group edge.
+    if (sourceGroup === targetGroup) {
+      internalImportCounts.set(
+        sourceGroup,
+        (internalImportCounts.get(sourceGroup) || 0) + 1
+      );
+      return;
+    }
+
+    const edgeKey = `${sourceGroup}|${targetGroup}`;
+
+    const edge = groupedEdges.get(edgeKey) || {
+      id: `system-import-${cleanId(sourceGroup)}-${cleanId(targetGroup)}`,
+      source: sourceGroup,
+      target: targetGroup,
+      relationship: "imports",
+      confidence: "high",
+      importCount: 0,
+      evidence: [],
+    };
+
+    edge.importCount += 1;
+
+    edge.evidence.push({
+      importer: importer.path,
+      imported: imported.path,
+      specifier: dependency.importSpecifier || "",
+      importKind: dependency.importKind || "import",
+    });
+
+    groupedEdges.set(edgeKey, edge);
+  });
+
+  // Calculate real connections between groups.
+  const outgoingCounts = new Map(
+    safeGroups.map((group) => [group.id, 0])
+  );
+
+  const incomingCounts = new Map(
+    safeGroups.map((group) => [group.id, 0])
+  );
+
+  const edges = [...groupedEdges.values()].map((edge) => {
+    outgoingCounts.set(
+      edge.source,
+      (outgoingCounts.get(edge.source) || 0) + 1
+    );
+
+    incomingCounts.set(
+      edge.target,
+      (incomingCounts.get(edge.target) || 0) + 1
+    );
+
+    return {
+      ...edge,
+      evidenceCount: edge.evidence.length,
+    };
+  });
+
+  // Create nodes only from groups containing analyzed repository files.
+  const nodes = safeGroups
+    .filter(
+      (group) =>
+        group?.id &&
+        Array.isArray(group.files) &&
+        group.files.length > 0
+    )
+    .map((group) => {
+      const files = [...new Set(group.files)].sort(
+        (a, b) => a.localeCompare(b)
+      );
+
+      return {
+        id: group.id,
+        label: group.label || group.id,
+        type: group.type || "module",
+        role: group.role || "Repository source files",
+
+        files,
+        fileCount: files.length,
+
+        internalImports:
+          internalImportCounts.get(group.id) || 0,
+
+        incomingConnections:
+          incomingCounts.get(group.id) || 0,
+
+        outgoingConnections:
+          outgoingCounts.get(group.id) || 0,
+
+        confidence: "high",
+
+        evidence:
+          "Grouped from analyzed repository files; connections come from resolved source imports.",
+      };
+    });
+
+  // Honest empty states: never add fabricated connections to fill the graph.
+  const emptyState =
+    nodes.length === 0
+      ? "No architecture groups could be created from the analyzed repository files."
+      : edges.length === 0
+        ? "Repository areas were detected, but no verified imports connect different areas. Select an area to inspect its files."
+        : "Connections show resolved imports between repository areas. Select a node to inspect the source files behind it.";
+
+  return {
+    nodes,
+    edges,
+    emptyState,
+
+    evidenceSummary: {
+      groups: nodes.length,
+
+      crossGroupImportRelationships: edges.length,
+
+      resolvedImportsAcrossGroups: edges.reduce(
+        (total, edge) => total + edge.importCount,
+        0
+      ),
+    },
+  };
 }
 
-module.exports = { buildApplicationFlow };
+module.exports = {
+  buildApplicationFlow,
+};

@@ -43,6 +43,7 @@ function resourceFor(pathname) {
   if (/\/git\/blobs\//.test(pathname)) return "file-content";
   if (/\/git\/trees\//.test(pathname)) return "repository-tree";
   if (/\/branches$/.test(pathname)) return "branches";
+  if (/\/commits(?:\/|$)/.test(pathname)) return "commits";
   if (/\/contents(?:\/|$)/.test(pathname)) return "contents";
   if (/\/users\/[^/]+\/repos$/.test(pathname)) return "repository-list";
   if (/\/users\/[^/]+$/.test(pathname)) return "profile";
@@ -54,6 +55,7 @@ function ttlFor(resource) {
   // is still useful during an upstream outage and is revalidated in background.
   if (["profile", "repository-list", "repository"].includes(resource)) return 12 * 60 * 60_000;
   if (resource === "branches") return 30 * 60_000;
+  if (resource === "commits") return 5 * 60_000;
   if (resource === "repository-tree") return 60 * 60_000;
   if (resource === "file-content") return 24 * 60 * 60_000;
   return 10 * 60_000;

@@ -1,255 +1,421 @@
-const path = require("path");
-const { parseSymbols, parseInheritance } = require("./dependencyParser");
+const { parseSymbols } = require("./dependencyParser");
 
-/*
- * dependencyGraph.js
- * -------------------
- * Turns the raw architecture model (files, resolved import edges, per-file impact
- * and detected cycles) into a self-contained "dependency view" that the frontend
- * can slice by focus / depth / filter without re-deriving anything.
- *
- * Everything here is computed ONLY from detected repository evidence:
- *   - fan-in / fan-out come from resolved internal import edges
- *   - semantic edge labels come from the source/target file roles
- *   - extends / implements come from source inheritance matching a symbol the
- *     target file actually declares (high confidence only)
- *   - impact radius is a documented, deterministic score (see SCORING below)
- * No relationship type is invented; when we cannot classify an edge we fall back
- * to the literal "imports" relationship that was actually detected.
- */
-
-// ---- Documented scoring rules (also surfaced to the UI as `scoring`) ----------
-const SCORING = {
-  impactRadius: {
-    description:
-      "Impact radius estimates how much of the repository could be touched by a change. " +
-      "score = directDependents*3 + indirectDependents + fanOut*0.5.",
-    levels: [
-      { level: "Critical", rule: "score ≥ 25 or ≥ 12 direct dependents" },
-      { level: "High", rule: "score ≥ 12 or ≥ 6 direct dependents" },
-      { level: "Medium", rule: "score ≥ 5 or ≥ 2 direct dependents" },
-      { level: "Low", rule: "few or no dependents" },
-    ],
-  },
-  coupling: {
-    description: "Coupling = fan-in + fan-out (total resolved import relationships touching the file).",
-    levels: [
-      { level: "High", rule: "≥ 12 total relationships" },
-      { level: "Medium", rule: "≥ 6 total relationships" },
-      { level: "Low", rule: "< 6 total relationships" },
-    ],
-  },
-  complexity: {
-    description: "Heuristic from lines of code and fan-out; a rough guide, not a strict metric.",
-    levels: [
-      { level: "High", rule: "> 300 LOC or fan-out ≥ 8" },
-      { level: "Medium", rule: "> 120 LOC or fan-out ≥ 4" },
-      { level: "Low", rule: "small, low fan-out file" },
-    ],
-  },
+const IMPACT_THRESHOLDS = {
+  critical: 20,
+  high: 10,
+  medium: 3,
 };
 
-function impactRadiusFor(score, directDependents) {
-  if (score >= 25 || directDependents >= 12) return "Critical";
-  if (score >= 12 || directDependents >= 6) return "High";
-  if (score >= 5 || directDependents >= 2) return "Medium";
-  return "Low";
-}
-function couplingFor(total) {
-  if (total >= 12) return "High";
-  if (total >= 6) return "Medium";
-  return "Low";
-}
-function complexityFor(loc, fanOut) {
-  if (loc > 300 || fanOut >= 8) return "High";
-  if (loc > 120 || fanOut >= 4) return "Medium";
-  return "Low";
+function unique(values) {
+  return [...new Set(values)];
 }
 
-// Semantic label for an edge, derived from the two files' detected roles.
-// Returns { relationship, confidence, kind } or null when no confident label applies.
-function semanticRelationship(sourceRole, targetRole) {
-  const pairs = [
-    [/route/i, /controller/i, "route → controller", "route"],
-    [/controller/i, /service/i, "controller → service", "service"],
-    [/service/i, /(data model|model)/i, "service → model", "model"],
-    [/controller/i, /(data model|model)/i, "controller → model", "model"],
-    [/(service|controller|route)/i, /utility/i, "uses", "uses"],
-  ];
-  for (const [from, to, relationship, kind] of pairs) {
-    if (from.test(sourceRole || "") && to.test(targetRole || "")) return { relationship, confidence: "medium", kind };
+function reachableFrom(startId, adjacency) {
+  const visited = new Set();
+  const queue = [...(adjacency.get(startId) || [])];
+
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    const current = queue[cursor];
+    if (!current || current === startId || visited.has(current)) continue;
+
+    visited.add(current);
+    for (const next of adjacency.get(current) || []) {
+      if (next !== startId && !visited.has(next)) queue.push(next);
+    }
   }
-  return null;
+
+  return [...visited];
 }
 
-function buildDependencyView({ files, dependencies, modules, impact, cycles, source, routes = [] }) {
+function impactRadius(score) {
+  if (score >= IMPACT_THRESHOLDS.critical) return "Critical";
+  if (score >= IMPACT_THRESHOLDS.high) return "High";
+  if (score >= IMPACT_THRESHOLDS.medium) return "Medium";
+  return "Low";
+}
+
+// Tarjan's strongly-connected-components algorithm. A component is circular
+// only if it contains more than one node or a real self-import edge.
+function findStronglyConnectedComponents(nodeIds, adjacency) {
+  let nextIndex = 0;
+  const indexById = new Map();
+  const lowLinkById = new Map();
+  const stack = [];
+  const onStack = new Set();
+  const components = [];
+
+  function visit(nodeId) {
+    indexById.set(nodeId, nextIndex);
+    lowLinkById.set(nodeId, nextIndex);
+    nextIndex += 1;
+
+    stack.push(nodeId);
+    onStack.add(nodeId);
+
+    for (const target of adjacency.get(nodeId) || []) {
+      if (!indexById.has(target)) {
+        visit(target);
+        lowLinkById.set(
+          nodeId,
+          Math.min(lowLinkById.get(nodeId), lowLinkById.get(target))
+        );
+      } else if (onStack.has(target)) {
+        lowLinkById.set(
+          nodeId,
+          Math.min(lowLinkById.get(nodeId), indexById.get(target))
+        );
+      }
+    }
+
+    if (lowLinkById.get(nodeId) === indexById.get(nodeId)) {
+      const component = [];
+      let current;
+
+      do {
+        current = stack.pop();
+        onStack.delete(current);
+        component.push(current);
+      } while (current !== nodeId);
+
+      components.push(component);
+    }
+  }
+
+  nodeIds.forEach((nodeId) => {
+    if (!indexById.has(nodeId)) visit(nodeId);
+  });
+
+  return components;
+}
+
+// Produce one actual directed cycle path for each cyclic SCC. The last ID
+// repeats the first so the sequence is a verifiable closed path.
+function findCyclePath(component, adjacency) {
+  const members = new Set(component);
+  const visited = new Set();
+  const activeIndex = new Map();
+  const stack = [];
+
+  function visit(nodeId) {
+    visited.add(nodeId);
+    activeIndex.set(nodeId, stack.length);
+    stack.push(nodeId);
+
+    for (const target of adjacency.get(nodeId) || []) {
+      if (!members.has(target)) continue;
+
+      if (activeIndex.has(target)) {
+        return [...stack.slice(activeIndex.get(target)), target];
+      }
+
+      if (!visited.has(target)) {
+        const found = visit(target);
+        if (found) return found;
+      }
+    }
+
+    stack.pop();
+    activeIndex.delete(nodeId);
+    return null;
+  }
+
+  for (const nodeId of component) {
+    if (!visited.has(nodeId)) {
+      const found = visit(nodeId);
+      if (found) return found;
+    }
+  }
+
+  return [];
+}
+
+function findCycles(files, adjacency) {
+  const nodeIds = files.map((file) => file.id);
+  const components = findStronglyConnectedComponents(nodeIds, adjacency);
   const fileById = new Map(files.map((file) => [file.id, file]));
-  const fileByPath = new Map(files.map((file) => [file.path, file]));
-  const contentByPath = new Map((source || []).map((file) => [file.path, file.content || ""]));
 
-  // Per-file symbol + inheritance analysis (best-effort, capped inside the parser).
-  const symbolsById = new Map();
-  const inheritanceById = new Map();
-  const declaredSymbolNames = new Map(); // fileId -> Set(symbol names)
-  files.forEach((file) => {
-    const content = contentByPath.get(file.path) || "";
-    const symbols = parseSymbols(content, file.path);
-    symbolsById.set(file.id, symbols);
-    declaredSymbolNames.set(file.id, new Set(symbols.map((symbol) => symbol.name)));
-    inheritanceById.set(file.id, parseInheritance(content));
-  });
+  return components
+    .filter((component) => {
+      if (component.length > 1) return true;
+      const onlyNode = component[0];
+      return (adjacency.get(onlyNode) || new Set()).has(onlyNode);
+    })
+    .map((component, index) => {
+      const cyclePath = findCyclePath(component, adjacency);
+      const pathWithoutClose = cyclePath.length > 1
+        ? cyclePath.slice(0, -1)
+        : component;
 
-  // Fan-in / fan-out from resolved internal import edges.
-  const dependsOn = new Map(files.map((file) => [file.id, []]));
-  const usedBy = new Map(files.map((file) => [file.id, []]));
-  dependencies.forEach((edge) => {
-    if (dependsOn.has(edge.source)) dependsOn.get(edge.source).push(edge.target);
-    if (usedBy.has(edge.target)) usedBy.get(edge.target).push(edge.source);
-  });
+      return {
+        id: `cycle-${index}`,
+        size: pathWithoutClose.length,
+        nodeIds: pathWithoutClose,
+        closedNodeIds: cyclePath,
+        componentNodeIds: component,
+        files: pathWithoutClose.map(
+          (id) => fileById.get(id)?.name || id
+        ),
+      };
+    });
+}
 
-  // Enriched edges with a semantic relationship label + confidence.
-  const enrichedEdges = dependencies.map((edge) => {
-    const sourceFile = fileById.get(edge.source);
-    const targetFile = fileById.get(edge.target);
-    let relationship = "imports";
-    let confidence = "high";
-    let kind = "imports";
-    // extends / implements wins when the target actually declares the referenced class.
-    const inheritance = inheritanceById.get(edge.source) || { extends: [], implements: [] };
-    const targetSymbols = declaredSymbolNames.get(edge.target) || new Set();
-    if (inheritance.extends.some((name) => targetSymbols.has(name))) {
-      relationship = "extends"; kind = "extends"; confidence = "high";
-    } else if (inheritance.implements.some((name) => targetSymbols.has(name))) {
-      relationship = "implements"; kind = "implements"; confidence = "high";
-    } else {
-      const semantic = semanticRelationship(sourceFile?.role, targetFile?.role);
-      if (semantic) { relationship = semantic.relationship; confidence = semantic.confidence; kind = semantic.kind; }
-    }
-    return { id: edge.id, source: edge.source, target: edge.target, relationship, confidence, kind };
+function buildAdjacency(files, validDependencies) {
+  const dependsOn = new Map(files.map((file) => [file.id, new Set()]));
+  const usedBy = new Map(files.map((file) => [file.id, new Set()]));
+
+  validDependencies.forEach((edge) => {
+    dependsOn.get(edge.source).add(edge.target);
+    usedBy.get(edge.target).add(edge.source);
   });
 
-  // Per-file enriched node.
-  const enrichedFiles = files.map((file) => {
-    const dep = dependsOn.get(file.id) || [];
-    const used = usedBy.get(file.id) || [];
-    const fanOut = dep.length;
-    const fanIn = used.length;
-    const info = impact[file.id] || { directDependents: [], indirectDependents: [] };
-    const directDependents = info.directDependents.length;
-    const indirectDependents = info.indirectDependents.length;
-    const impactScore = Math.round((directDependents * 3 + indirectDependents + fanOut * 0.5) * 10) / 10;
-    const loc = (contentByPath.get(file.path) || "").split("\n").length;
-    return {
-      id: file.id,
-      name: file.name,
-      path: file.path,
-      language: file.language,
-      role: file.role,
-      layer: file.layer,
-      dependsOn: dep,
-      usedBy: used,
-      fanIn,
-      fanOut,
-      loc,
-      directDependents,
-      indirectDependents,
-      impactScore,
-      impactRadius: impactRadiusFor(impactScore, directDependents),
-      coupling: couplingFor(fanIn + fanOut),
-      complexity: complexityFor(loc, fanOut),
-      symbols: symbolsById.get(file.id) || [],
-    };
-  });
-  const enrichedFileById = new Map(enrichedFiles.map((file) => [file.id, file]));
+  return { dependsOn, usedBy };
+}
 
-  // Module-level graph derived from file edges.
-  const moduleOfFile = new Map();
-  modules.forEach((module) => module.files.forEach((filePath) => moduleOfFile.set(filePath, module.id)));
-  const moduleDependsOn = new Map(modules.map((module) => [module.id, new Set()]));
-  const moduleUsedBy = new Map(modules.map((module) => [module.id, new Set()]));
-  dependencies.forEach((edge) => {
-    const sourcePath = fileById.get(edge.source)?.path;
-    const targetPath = fileById.get(edge.target)?.path;
-    const sourceModule = moduleOfFile.get(sourcePath);
-    const targetModule = moduleOfFile.get(targetPath);
-    if (sourceModule && targetModule && sourceModule !== targetModule) {
-      moduleDependsOn.get(sourceModule)?.add(targetModule);
-      moduleUsedBy.get(targetModule)?.add(sourceModule);
-    }
-  });
-  const enrichedModules = modules.map((module) => {
-    const dep = [...(moduleDependsOn.get(module.id) || [])];
-    const used = [...(moduleUsedBy.get(module.id) || [])];
-    return {
-      id: module.id,
-      name: module.name,
-      path: module.path,
-      role: module.responsibility,
-      technologies: module.technologies,
-      files: module.files,
-      dependsOn: dep,
-      usedBy: used,
-      fanOut: dep.length,
-      fanIn: used.length,
-      dependents: used.length,
-    };
-  });
-  const moduleEdges = [];
-  const seenModuleEdge = new Set();
-  moduleDependsOn.forEach((targets, sourceModule) => {
-    targets.forEach((targetModule) => {
-      const key = `${sourceModule}|${targetModule}`;
-      if (seenModuleEdge.has(key)) return;
-      seenModuleEdge.add(key);
-      moduleEdges.push({ id: `moddep-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`, source: sourceModule, target: targetModule, relationship: "depends on", confidence: "high" });
+function buildModuleGraph(modules, files, validDependencies) {
+  const moduleByFilePath = new Map();
+  modules.forEach((module) => {
+    (module.files || []).forEach((filePath) => {
+      moduleByFilePath.set(filePath, module.id);
     });
   });
 
-  // High-impact ranking (central modules): by direct dependents, then impact score.
-  const highImpactFiles = [...enrichedFiles]
-    .filter((file) => file.directDependents > 0 || file.fanIn > 0)
-    .sort((a, b) => b.directDependents - a.directDependents || b.impactScore - a.impactScore || b.fanIn - a.fanIn)
-    .slice(0, 8)
-    .map((file) => ({ id: file.id, name: file.name, path: file.path, dependents: file.directDependents || file.fanIn, impactRadius: file.impactRadius }));
-  const highImpactModules = [...enrichedModules]
-    .filter((module) => module.dependents > 0)
-    .sort((a, b) => b.dependents - a.dependents || b.files.length - a.files.length)
-    .slice(0, 8)
-    .map((module) => ({ id: module.id, name: module.name, path: module.path, dependents: module.dependents }));
+  const fileById = new Map(files.map((file) => [file.id, file]));
+  const pairEvidence = new Map();
 
-  // Enriched cycles (metrics.cycles are arrays of file ids, start node repeated at end).
-  const enrichedCycles = (cycles || []).map((cycle, index) => {
-    const uniqueIds = cycle.filter((id, position) => cycle.indexOf(id) === position);
-    const size = uniqueIds.length;
+  validDependencies.forEach((edge) => {
+    const sourceFile = fileById.get(edge.source);
+    const targetFile = fileById.get(edge.target);
+    if (!sourceFile || !targetFile) return;
+
+    const sourceModule = moduleByFilePath.get(sourceFile.path);
+    const targetModule = moduleByFilePath.get(targetFile.path);
+
+    // Dependencies within one folder remain represented at file level.
+    if (!sourceModule || !targetModule || sourceModule === targetModule) return;
+
+    const key = `${sourceModule}\u0000${targetModule}`;
+    const record = pairEvidence.get(key) || {
+      source: sourceModule,
+      target: targetModule,
+      fileImports: [],
+    };
+
+    record.fileImports.push({
+      source: sourceFile.path,
+      target: targetFile.path,
+      specifier: edge.importSpecifier || "",
+      kind: edge.importKind || "import",
+    });
+
+    pairEvidence.set(key, record);
+  });
+
+  const moduleEdges = [...pairEvidence.values()].map((record) => ({
+    id: `module-${record.source}-${record.target}`,
+    source: record.source,
+    target: record.target,
+    relationship: "imports",
+    confidence: "high",
+    importCount: record.fileImports.length,
+    evidence: record.fileImports.slice(0, 20),
+  }));
+
+  const moduleDependsOn = new Map(modules.map((module) => [module.id, new Set()]));
+  const moduleUsedBy = new Map(modules.map((module) => [module.id, new Set()]));
+
+  moduleEdges.forEach((edge) => {
+    moduleDependsOn.get(edge.source)?.add(edge.target);
+    moduleUsedBy.get(edge.target)?.add(edge.source);
+  });
+
+  const enrichedModules = modules.map((module) => {
+    const directDependencies = [...(moduleDependsOn.get(module.id) || [])];
+    const directDependents = [...(moduleUsedBy.get(module.id) || [])];
+    const allDependents = reachableFrom(module.id, moduleUsedBy);
+    const allDependencies = reachableFrom(module.id, moduleDependsOn);
+    const score = allDependents.length;
+
     return {
-      id: `cycle-${index}`,
-      size,
-      severity: size >= 4 ? "High" : size === 3 ? "Medium" : "Low",
-      nodeIds: uniqueIds,
-      files: uniqueIds.map((id) => fileById.get(id)?.name || id.replace(/^file-/, "")),
+      ...module,
+      dependsOn: directDependencies,
+      usedBy: directDependents,
+      fanIn: directDependents.length,
+      fanOut: directDependencies.length,
+      directDependencies,
+      indirectDependencies: allDependencies.filter(
+        (id) => !directDependencies.includes(id)
+      ),
+      directDependents: directDependents.length,
+      indirectDependents: allDependents.filter(
+        (id) => !directDependents.includes(id)
+      ).length,
+      changeImpact: allDependents,
+      impactScore: score,
+      impactRadius: impactRadius(score),
+      impactBasis: "Count of transitive dependent modules in the resolved import graph",
+      coupling: directDependencies.length + directDependents.length,
     };
   });
 
-  const highImpactCount = enrichedFiles.filter((file) => file.impactRadius === "High" || file.impactRadius === "Critical").length;
+  return { moduleEdges, modules: enrichedModules };
+}
+
+function buildDependencyView({
+  files = [],
+  dependencies = [],
+  modules = [],
+  cycles: _providedCycles = [],
+  source = [],
+  unresolvedImports = [],
+  externalPackages = [],
+} = {}) {
+  const safeFiles = Array.isArray(files) ? files : [];
+  const safeModules = Array.isArray(modules) ? modules : [];
+  const safeSource = Array.isArray(source) ? source : [];
+  const safeDependencies = Array.isArray(dependencies) ? dependencies : [];
+
+  const fileIds = new Set(safeFiles.map((file) => file.id));
+  const contentByPath = new Map(
+    safeSource.map((file) => [file.path, file.content || ""])
+  );
+
+  // Only edges whose source and target are real analyzed files are accepted.
+  // Self-imports are retained because they are real relationships and cycles.
+  const seenEdges = new Set();
+  const validDependencies = safeDependencies.filter((edge) => {
+    if (!fileIds.has(edge?.source) || !fileIds.has(edge?.target)) return false;
+
+    const key = `${edge.source}\u0000${edge.target}`;
+    if (seenEdges.has(key)) return false;
+    seenEdges.add(key);
+    return true;
+  });
+
+  const { dependsOn, usedBy } = buildAdjacency(
+    safeFiles,
+    validDependencies
+  );
+
+  const enrichedFiles = safeFiles.map((file) => {
+    const directDependencies = [...(dependsOn.get(file.id) || [])];
+    const directDependents = [...(usedBy.get(file.id) || [])];
+    const allDependencies = reachableFrom(file.id, dependsOn);
+    const allDependents = reachableFrom(file.id, usedBy);
+    const score = allDependents.length;
+    const coupling = directDependencies.length + directDependents.length;
+
+    return {
+      ...file,
+      dependsOn: directDependencies,
+      usedBy: directDependents,
+      fanIn: directDependents.length,
+      fanOut: directDependencies.length,
+      directDependencies,
+      indirectDependencies: allDependencies.filter(
+        (id) => !directDependencies.includes(id)
+      ),
+      directDependents: directDependents.length,
+      indirectDependents: allDependents.filter(
+        (id) => !directDependents.includes(id)
+      ).length,
+      changeImpact: allDependents,
+      impactScore: score,
+      impactRadius: impactRadius(score),
+      impactBasis: "Count of transitive dependent files in the resolved import graph",
+      coupling,
+      // Import relationships alone cannot establish cyclomatic complexity.
+      complexity: null,
+      symbols: parseSymbols(contentByPath.get(file.path) || "", file.path),
+    };
+  });
+
+  const { moduleEdges, modules: enrichedModules } = buildModuleGraph(
+    safeModules,
+    safeFiles,
+    validDependencies
+  );
+
+  const cycles = findCycles(safeFiles, dependsOn);
+  const fileById = new Map(safeFiles.map((file) => [file.id, file]));
+
+  const highImpactFiles = enrichedFiles
+    .filter((file) => file.impactScore > 0)
+    .sort((a, b) =>
+      b.impactScore - a.impactScore ||
+      b.fanIn - a.fanIn ||
+      a.path.localeCompare(b.path)
+    )
+    .slice(0, 10)
+    .map((file) => ({
+      id: file.id,
+      name: file.name,
+      path: file.path,
+      role: file.role,
+      fanIn: file.fanIn,
+      fanOut: file.fanOut,
+      impactScore: file.impactScore,
+      impactRadius: file.impactRadius,
+    }));
+
+  const highImpactModules = enrichedModules
+    .filter((module) => module.impactScore > 0)
+    .sort((a, b) =>
+      b.impactScore - a.impactScore ||
+      b.fanIn - a.fanIn ||
+      a.path.localeCompare(b.path)
+    )
+    .slice(0, 10)
+    .map((module) => ({
+      id: module.id,
+      name: module.name,
+      path: module.path,
+      files: module.files,
+      fanIn: module.fanIn,
+      fanOut: module.fanOut,
+      impactScore: module.impactScore,
+      impactRadius: module.impactRadius,
+    }));
 
   return {
-    scoring: SCORING,
     health: {
-      filesAnalyzed: files.length,
-      dependencies: dependencies.length,
-      modules: modules.length,
-      circularCycles: enrichedCycles.length,
-      highImpactModules: highImpactCount,
-      routes: routes.length,
+      filesAnalyzed: safeFiles.length,
+      dependencies: validDependencies.length,
+      modules: safeModules.length,
+      circularCycles: cycles.length,
+      unresolvedImports: Array.isArray(unresolvedImports)
+        ? unresolvedImports.length
+        : 0,
+      externalPackages: Array.isArray(externalPackages)
+        ? externalPackages.length
+        : 0,
     },
     files: enrichedFiles,
-    edges: enrichedEdges,
+    edges: validDependencies.map((edge) => ({
+      ...edge,
+      relationship: "imports",
+      confidence: edge.confidence || "high",
+    })),
     modules: enrichedModules,
     moduleEdges,
+    cycles,
     highImpactFiles,
     highImpactModules,
-    cycles: enrichedCycles,
+    unresolvedImports: Array.isArray(unresolvedImports)
+      ? unresolvedImports
+      : [],
+    externalPackages: Array.isArray(externalPackages)
+      ? externalPackages
+      : [],
+    impactModel: {
+      score: "Number of unique transitive dependents",
+      radius: IMPACT_THRESHOLDS,
+      note: "Impact estimates are based on the static resolved-import graph, not runtime execution or guaranteed change failures.",
+    },
   };
 }
 
-module.exports = { buildDependencyView, SCORING };
+module.exports = {
+  buildDependencyView,
+  findCycles,
+  reachableFrom,
+};

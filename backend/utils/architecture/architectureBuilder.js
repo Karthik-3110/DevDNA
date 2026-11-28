@@ -1,93 +1,767 @@
+
 const path = require("path");
-const { componentForPath, isManifest, languageFor, roleForPath } = require("./fileClassifier");
-const { parseImports, resolveRelativeImport } = require("./dependencyParser");
+const { builtinModules } = require("module");
+
+const {
+  componentForPath,
+  isManifest,
+  languageFor,
+  roleForPath,
+} = require("./fileClassifier");
+
+const {
+  parseImportRecords,
+  resolveImport,
+} = require("./dependencyParser");
+
 const { findEntryPoints } = require("./entryPointDetector");
 const { calculateMetrics } = require("./architectureMetrics");
-const { buildApplicationFlow } = require("./flowAnalyzer");
 const { buildDependencyView } = require("./dependencyGraph");
+const { buildApplicationFlow } = require("./flowAnalyzer");
 
-const TECHNOLOGY_RULES = [["react", "React"], ["next", "Next.js"], ["vue", "Vue"], ["@angular/core", "Angular"], ["express", "Express"], ["fastify", "Fastify"], ["koa", "Koa"], ["mongoose", "MongoDB"], ["mongodb", "MongoDB"], ["pg", "PostgreSQL"], ["prisma", "Prisma"], ["sequelize", "Sequelize"], ["django", "Django"], ["fastapi", "FastAPI"], ["flask", "Flask"], ["spring", "Spring Boot"], ["axios", "Axios"], ["@octokit", "GitHub API"], ["github.com", "GitHub API"], ["firebase", "Firebase"], ["openai", "OpenAI"], ["@anthropic-ai", "Anthropic"], ["@google/generative-ai", "Gemini"], ["groq-sdk", "Groq"], ["ollama", "Ollama"], ["langchain", "LangChain"], ["llamaindex", "LlamaIndex"], ["huggingface", "Hugging Face"]];
-const DATA_TECHNOLOGIES = new Set(["MongoDB", "PostgreSQL", "Firebase", "Prisma", "Sequelize"]);
-const AI_TECHNOLOGIES = new Set(["OpenAI", "Anthropic", "Gemini", "Groq", "Ollama", "LangChain", "LlamaIndex", "Hugging Face"]);
-const unique = (items) => [...new Set(items.filter(Boolean))];
-const cleanId = (value) => String(value).replace(/[^a-zA-Z0-9_-]/g, "-");
-const graph = (nodes = [], edges = [], emptyState = "") => ({ nodes, edges, emptyState });
-const edge = (source, target, relationship, confidence = "high", extra = {}) => ({ id: `${cleanId(source)}-${cleanId(target)}-${cleanId(relationship)}`, source, target, relationship, confidence, ...extra });
-const node = (id, label, type, extra = {}) => ({ id, label, type, confidence: "high", ...extra });
+// Increment this when changing architecture analysis logic.
+// This prevents older cached architecture results from being reused.
+const ANALYSIS_VERSION = 3;
 
-function dependencyNames(file) { try { const pkg = JSON.parse(file.content); return Object.keys({ ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) }); } catch { return []; } }
-function detectTechnologies(files) {
-  const evidence = files.flatMap((file) => [file.path.toLowerCase(), file.content.toLowerCase(), ...(path.posix.basename(file.path).toLowerCase() === "package.json" ? dependencyNames(file).map((item) => item.toLowerCase()) : [])]);
-  const found = TECHNOLOGY_RULES.filter(([needle]) => evidence.some((item) => item.includes(needle))).map(([, name]) => name);
-  if (files.some((file) => /(^|\/)dockerfile$/i.test(file.path) || /docker-compose/i.test(file.path))) found.push("Docker");
-  if (files.some((file) => /\.github\/workflows/i.test(file.path))) found.push("GitHub Actions");
-  if (files.some((file) => /\.py$/i.test(file.path))) found.push("Python");
-  if (files.some((file) => /\.(ts|tsx)$/i.test(file.path))) found.push("TypeScript");
-  if (files.some((file) => /\.(js|jsx|mjs|cjs)$/i.test(file.path))) found.push("Node.js");
-  return unique(found);
+const cleanId = (value) =>
+  String(value).replace(/[^a-zA-Z0-9_-]/g, "-");
+
+const unique = (items) => [...new Set(items)];
+
+const PACKAGE_TECHNOLOGIES = new Map([
+  ["react", "React"],
+  ["react-dom", "React"],
+  ["next", "Next.js"],
+  ["vue", "Vue"],
+  ["@angular/core", "Angular"],
+
+  ["express", "Express"],
+  ["fastify", "Fastify"],
+  ["koa", "Koa"],
+  ["@nestjs/core", "NestJS"],
+
+  ["mongoose", "MongoDB"],
+  ["mongodb", "MongoDB"],
+  ["pg", "PostgreSQL"],
+  ["@prisma/client", "Prisma"],
+  ["sequelize", "Sequelize"],
+
+  ["axios", "Axios"],
+  ["@octokit/rest", "GitHub API"],
+
+  ["openai", "OpenAI"],
+  ["@anthropic-ai/sdk", "Anthropic"],
+  ["@google/generative-ai", "Gemini"],
+
+  ["vite", "Vite"],
+  ["tailwindcss", "Tailwind CSS"],
+  ["react-router", "React Router"],
+  ["react-router-dom", "React Router"],
+  ["@tanstack/react-query", "TanStack Query"],
+  ["zod", "Zod"],
+  ["dotenv", "dotenv"],
+  ["socket.io-client", "Socket.IO"],
+  ["socket.io", "Socket.IO"],
+]);
+
+const BUILTIN_MODULES = new Set(
+  builtinModules.flatMap((name) => [
+    name,
+    `node:${name}`,
+  ])
+);
+
+function packageName(specifier) {
+  if (!specifier) return "";
+
+  if (specifier.startsWith("@")) {
+    return specifier.split("/").slice(0, 2).join("/");
+  }
+
+  return specifier.split("/")[0];
 }
-function makeFile(file, imports, importedBy) { return { id: `file-${cleanId(file.path)}`, name: path.posix.basename(file.path), path: file.path, language: languageFor(file.path), role: roleForPath(file.path), layer: componentForPath(file.path), imports, importedBy, confidence: "high" }; }
-function folderModel(files) {
-  const folders = new Map();
-  files.forEach((file) => { const parts = file.path.split("/"); for (let length = 1; length < parts.length; length += 1) { const folderPath = parts.slice(0, length).join("/"); const current = folders.get(folderPath) || { path: folderPath, name: parts[length - 1], depth: length, files: [] }; current.files.push(file.path); folders.set(folderPath, current); } });
-  return [...folders.values()].sort((a, b) => a.path.localeCompare(b.path));
+
+function packageDependencies(file) {
+  try {
+    const pkg = JSON.parse(file.content);
+
+    return Object.keys({
+      ...(pkg.dependencies || {}),
+      ...(pkg.devDependencies || {}),
+      ...(pkg.optionalDependencies || {}),
+      ...(pkg.peerDependencies || {}),
+    });
+  } catch {
+    return [];
+  }
 }
+
+// Remove JSONC comments without accidentally deleting URLs
+// or comment-like text inside quoted strings.
+function stripJsonComments(value) {
+  return String(value || "").replace(
+    /\/\*[\s\S]*?\*\/|(^|[^:])\/\/.*$/gm,
+    (match, prefix = "") =>
+      match.startsWith("/*") ? " " : prefix
+  );
+}
+
+// Read configured path aliases from tsconfig/jsconfig.
+function aliasesFromConfig(files) {
+  const aliases = {};
+
+  files
+    .filter((file) =>
+      /(?:^|\/)(?:tsconfig|jsconfig)\.json$/i.test(file.path)
+    )
+    .forEach((file) => {
+      try {
+        const config = JSON.parse(
+          stripJsonComments(file.content)
+        );
+
+        const configDirectory = path.posix.dirname(file.path);
+
+        const baseUrl =
+          config.compilerOptions?.baseUrl || ".";
+
+        Object.entries(
+          config.compilerOptions?.paths || {}
+        ).forEach(([name, targets]) => {
+          aliases[name] = (
+            Array.isArray(targets) ? targets : [targets]
+          ).map((target) =>
+            path.posix.normalize(
+              path.posix.join(
+                configDirectory,
+                baseUrl,
+                target
+              )
+            )
+          );
+        });
+      } catch {
+        // Invalid configuration is ignored.
+      }
+    });
+
+  return aliases;
+}
+
+function matchesAlias(specifier, aliases) {
+  return Object.keys(aliases).some((alias) => {
+    if (alias.endsWith("/*")) {
+      return specifier.startsWith(alias.slice(0, -1));
+    }
+
+    return (
+      specifier === alias ||
+      specifier.startsWith(`${alias}/`)
+    );
+  });
+}
+
+// Detect languages, configurations and technologies.
+// Only confirmed technologies enter the main technology list.
+// Manifest-only dependencies remain declared evidence.
+function detectTechnologyEvidence(
+  files,
+  externalImportRecords
+) {
+  const evidence = [];
+
+  const add = (
+    name,
+    kind,
+    file,
+    detail,
+    confidence = "confirmed"
+  ) => {
+    const alreadyExists = evidence.some(
+      (item) =>
+        item.name === name &&
+        item.file === file &&
+        item.kind === kind &&
+        item.detail === detail
+    );
+
+    if (!alreadyExists) {
+      evidence.push({
+        name,
+        kind,
+        file,
+        detail,
+        confidence,
+      });
+    }
+  };
+
+  files.forEach((file) => {
+    const extension = path.posix
+      .extname(file.path)
+      .toLowerCase();
+
+    const language = {
+      ".js": "JavaScript",
+      ".jsx": "JavaScript",
+      ".mjs": "JavaScript",
+      ".cjs": "JavaScript",
+      ".ts": "TypeScript",
+      ".tsx": "TypeScript",
+      ".py": "Python",
+      ".java": "Java",
+      ".go": "Go",
+      ".rs": "Rust",
+    }[extension];
+
+    if (language) {
+      add(
+        language,
+        "source-file",
+        file.path,
+        `Source file extension ${extension}`
+      );
+    }
+
+    if (
+      /(^|\/)dockerfile$/i.test(file.path) ||
+      /(^|\/)docker-compose(?:\.ya?ml)?$/i.test(file.path)
+    ) {
+      add(
+        "Docker",
+        "configuration",
+        file.path,
+        "Docker configuration file"
+      );
+    }
+
+    if (
+      /(^|\/)\.github\/workflows\/.*\.ya?ml$/i.test(
+        file.path
+      )
+    ) {
+      add(
+        "GitHub Actions",
+        "configuration",
+        file.path,
+        "GitHub Actions workflow file"
+      );
+    }
+
+    if (path.posix.basename(file.path) === "package.json") {
+      packageDependencies(file).forEach((dependency) => {
+        const technology =
+          PACKAGE_TECHNOLOGIES.get(dependency);
+
+        if (technology) {
+          add(
+            technology,
+            "declared-dependency",
+            file.path,
+            dependency,
+            "declared"
+          );
+        }
+      });
+    }
+  });
+
+  // Confirm technology usage only when a source file actually imports it.
+  externalImportRecords.forEach(({ file, record }) => {
+    const dependency = packageName(record.specifier);
+
+    const technology =
+      PACKAGE_TECHNOLOGIES.get(dependency);
+
+    if (technology) {
+      add(
+        technology,
+        "source-import",
+        file,
+        record.specifier,
+        "confirmed"
+      );
+    }
+  });
+
+  const technologies = unique(
+    evidence
+      .filter(
+        (item) => item.confidence === "confirmed"
+      )
+      .map((item) => item.name)
+  ).sort((a, b) => a.localeCompare(b));
+
+  return {
+    technologies,
+    technologyEvidence: evidence,
+  };
+}
+
+// Create a consistent representation of an analyzed source file.
+function makeFile(file) {
+  return {
+    id: `file-${cleanId(file.path)}`,
+    name: path.posix.basename(file.path),
+    path: file.path,
+    language: languageFor(file.path),
+    role: roleForPath(file.path),
+    layer: componentForPath(file.path),
+    confidence: "high",
+  };
+}
+
+// Group source files by their actual repository directories.
 function collectModules(files) {
   const modules = new Map();
-  files.filter((file) => !isManifest(file.path)).forEach((file) => { const parts = file.path.split("/"); if (parts.length < 2) return; const modulePath = parts.slice(0, Math.min(parts.length - 1, 2)).join("/"); const item = modules.get(modulePath) || { id: `module-${cleanId(modulePath)}`, name: path.posix.basename(modulePath), path: modulePath, files: [], technologies: [], dependencies: [], dependents: [], confidence: "medium" }; item.files.push(file.path); item.technologies.push(languageFor(file.path)); modules.set(modulePath, item); });
-  return [...modules.values()].map((item) => ({ ...item, technologies: unique(item.technologies), responsibility: roleForPath(item.path, true) })).slice(0, 24);
+
+  files.forEach((file) => {
+    const folder = path.posix.dirname(file.path);
+
+    if (!folder || folder === ".") return;
+
+    const item = modules.get(folder) || {
+      id: `module-${cleanId(folder)}`,
+      name: path.posix.basename(folder),
+      path: folder,
+      files: [],
+    };
+
+    item.files.push(file.path);
+    modules.set(folder, item);
+  });
+
+  return [...modules.values()]
+    .map((module) => ({
+      ...module,
+      responsibility:
+        "Files grouped by their actual repository directory",
+      technologies: unique(
+        module.files
+          .map((file) => languageFor(file))
+          .filter(Boolean)
+      ),
+      confidence: "high",
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
 }
-function detectRoutes(files) {
-  const routes = [];
-  files.forEach((file) => { const routePattern = /(?:router|app)\s*\.\s*(get|post|put|patch|delete|use)\s*\(\s*[`"']([^`"']+)[`"']/gi; let match; while ((match = routePattern.exec(file.content))) routes.push({ id: `route-${cleanId(`${file.path}-${match[1]}-${match[2]}`)}`, method: match[1].toUpperCase(), path: match[2], handler: file.path, protected: /auth|protect|verify|require(?:Auth)?|jwt/i.test(file.content.slice(Math.max(0, match.index - 250), match.index + 350)), confidence: "high" }); });
-  return routes.slice(0, 30);
+
+// Assign every file to one primary architectural group.
+// This avoids duplicate memberships and misleading connections.
+function groupForFile(file) {
+  const filePath = file.path.replace(/\\/g, "/");
+  const lowerPath = filePath.toLowerCase();
+
+  const role = roleForPath(filePath) || "";
+  const layer = componentForPath(filePath) || "";
+
+  if (/route/.test(role.toLowerCase())) {
+    return {
+      id: "system-api-routes",
+      label: "API routes",
+      type: "routes",
+      role: "Files classified as routes",
+    };
+  }
+
+  if (/controller/.test(role.toLowerCase())) {
+    return {
+      id: "system-controllers",
+      label: "Controllers",
+      type: "controller",
+      role: "Files classified as controllers",
+    };
+  }
+
+  if (/service/.test(role.toLowerCase())) {
+    return {
+      id: "system-services",
+      label: "Services",
+      type: "service",
+      role: "Files classified as services",
+    };
+  }
+
+  if (
+    /data model|model|schema|entity/.test(
+      role.toLowerCase()
+    )
+  ) {
+    return {
+      id: "system-models",
+      label: "Data models",
+      type: "model",
+      role: "Files classified as data models",
+    };
+  }
+
+  if (
+    /ui component|page or view/.test(role.toLowerCase()) ||
+    layer === "frontend" ||
+    /(^|\/)(frontend|client)\//i.test(filePath)
+  ) {
+    return {
+      id: "system-frontend",
+      label: "Frontend",
+      type: "frontend",
+      role: "UI components and pages found in the repository",
+    };
+  }
+
+  if (
+    /utility|helper|library/.test(role.toLowerCase()) ||
+    /(^|\/)(utils?|helpers?|lib)\//i.test(lowerPath)
+  ) {
+    return {
+      id: "system-utilities",
+      label: "Utilities",
+      type: "utility",
+      role: "Utility and helper source files",
+    };
+  }
+
+  if (
+    /configuration/.test(role.toLowerCase()) ||
+    /(^|\/)(config|configs)\//i.test(lowerPath) ||
+    /\.(config|conf)\.[^.]+$/i.test(filePath)
+  ) {
+    return {
+      id: "system-configuration",
+      label: "Configuration",
+      type: "utility",
+      role: "Configuration source files",
+    };
+  }
+
+  if (
+    layer === "backend" ||
+    /(^|\/)(backend|server|api)\//i.test(filePath)
+  ) {
+    return {
+      id: "system-backend",
+      label: "Backend",
+      type: "backend",
+      role: "Backend source files",
+    };
+  }
+
+  const firstDirectory = filePath.includes("/")
+    ? filePath.split("/")[0]
+    : "root";
+
+  const safeDirectory = cleanId(
+    firstDirectory || "root"
+  );
+
+  return {
+    id: `system-area-${safeDirectory}`,
+    label:
+      firstDirectory === "root"
+        ? "Root source files"
+        : `${firstDirectory} area`,
+    type: "module",
+    role:
+      "Source files grouped by their actual top-level directory",
+  };
 }
-function detectInfrastructure(files) {
-  const items = []; const add = (name, type, evidence) => { if (!items.some((item) => item.name === name)) items.push({ name, type, evidence, confidence: "high" }); };
-  files.forEach((file) => { const text = `${file.path}\n${file.content}`.toLowerCase(); if (/dockerfile|docker-compose/.test(text)) add("Docker", "container", file.path); if (/render\.ya?ml|render\.com/.test(text)) add("Render", "deployment", file.path); if (/vercel\.json|vercel/.test(text)) add("Vercel", "deployment", file.path); if (/netlify/.test(text)) add("Netlify", "deployment", file.path); if (/\.github\/workflows|github actions/.test(text)) add("GitHub Actions", "ci", file.path); if (/kubernetes|\bk8s\b/.test(text)) add("Kubernetes", "orchestration", file.path); if (/nginx/.test(text)) add("Nginx", "proxy", file.path); if (/\baws\b|amazonaws/.test(text)) add("AWS", "cloud", file.path); if (/\bazure\b/.test(text)) add("Azure", "cloud", file.path); if (/google cloud|\bgcp\b/.test(text)) add("GCP", "cloud", file.path); if (/redis|bullmq|amqplib|rabbitmq|sqs/.test(text)) add("Queue / cache", "service", file.path); if (/cron|node-cron/.test(text)) add("Scheduled job", "cron", file.path); });
-  return items;
+
+// Build groups using actual analyzed source files.
+function componentGroups(files) {
+  const groups = new Map();
+
+  files.forEach((file) => {
+    const metadata = groupForFile(file);
+
+    const group = groups.get(metadata.id) || {
+      ...metadata,
+      files: [],
+      confidence: "high",
+    };
+
+    group.files.push(file.path);
+    groups.set(metadata.id, group);
+  });
+
+  return [...groups.values()]
+    .map((group) => ({
+      ...group,
+      files: unique(group.files).sort((a, b) =>
+        a.localeCompare(b)
+      ),
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
 }
-function detectSecurity(files) {
-  const items = []; const envNames = new Set(); const add = (name, type, evidence) => { if (!items.some((item) => item.name === name)) items.push({ name, type, evidence, confidence: "high" }); };
-  files.forEach((file) => { const text = file.content; const lower = text.toLowerCase(); if (/jwt|jsonwebtoken/.test(lower)) add("JWT", "authentication", file.path); if (/passport|oauth/.test(lower)) add("OAuth / Passport", "authentication", file.path); if (/bcrypt|argon2|scrypt/.test(lower)) add("Password hashing", "credential", file.path); if (/cors\s*\(/.test(lower)) add("CORS", "boundary", file.path); if (/rateLimit|express-rate-limit/i.test(text)) add("Rate limiting", "boundary", file.path); if (/auth|protect|verifytoken|requireauth|isadmin/.test(lower)) add("Protected boundary", "authorization", file.path); for (const match of text.matchAll(/(?:process\.env|import\.meta\.env)\.([A-Z][A-Z0-9_]+)/g)) envNames.add(match[1]); for (const match of text.matchAll(/^\s*([A-Z][A-Z0-9_]*(?:SECRET|TOKEN|KEY|URI|PASSWORD)[A-Z0-9_]*)\s*=/gm)) envNames.add(match[1]); });
-  return { items, envNames: [...envNames].sort() };
+
+// Main architecture builder.
+function buildArchitecture(loadedFiles = []) {
+  // Only analyze files with readable source content.
+  const allFiles = loadedFiles.filter(
+    (file) =>
+      file &&
+      typeof file.path === "string" &&
+      file.content !== undefined
+  );
+
+  // Keep manifests for technology evidence and alias resolution.
+  // Exclude them from normal source-file dependency nodes.
+  const source = allFiles.filter(
+    (file) => !isManifest(file.path)
+  );
+
+  const filePaths = new Set(
+    source.map((file) => file.path)
+  );
+
+  const aliases = aliasesFromConfig(allFiles);
+
+  // Extract import statements from actual source files.
+  const importRecords = source.flatMap((file) =>
+    parseImportRecords(
+      file.content || "",
+      file.path
+    ).map((record) => ({
+      file: file.path,
+      record,
+    }))
+  );
+
+  const dependencies = [];
+  const unresolvedImports = [];
+  const externalPackages = [];
+  const nodeBuiltins = [];
+  const externalImportRecords = [];
+
+  const seenEdges = new Set();
+  const seenUnresolved = new Set();
+  const seenExternal = new Set();
+  const seenBuiltins = new Set();
+
+  // Resolve every import against the analyzed repository file paths.
+  importRecords.forEach(({ file, record }) => {
+    const target = resolveImport(
+      record.specifier,
+      file,
+      filePaths,
+      aliases
+    );
+
+    if (target) {
+      const sourceId = `file-${cleanId(file)}`;
+      const targetId = `file-${cleanId(target)}`;
+
+      const edgeKey = `${sourceId}|${targetId}`;
+
+      if (!seenEdges.has(edgeKey)) {
+        seenEdges.add(edgeKey);
+
+        dependencies.push({
+          id: `imports-${cleanId(file)}-${cleanId(target)}`,
+          source: sourceId,
+          target: targetId,
+          relationship: "imports",
+          confidence: "high",
+          importSource: file,
+          importSpecifier: record.specifier,
+          resolvedTarget: target,
+          importKind: record.kind,
+        });
+      }
+
+      return;
+    }
+
+    const aliasImport = matchesAlias(
+      record.specifier,
+      aliases
+    );
+
+    const conventionalAlias =
+      record.specifier.startsWith("@/") ||
+      record.specifier.startsWith("~/") ||
+      record.specifier.startsWith("#/");
+
+    const localImport =
+      record.specifier.startsWith(".") ||
+      record.specifier.startsWith("/") ||
+      aliasImport ||
+      conventionalAlias;
+
+    if (localImport) {
+      const key = `${file}|${record.specifier}|${record.kind}`;
+
+      if (!seenUnresolved.has(key)) {
+        seenUnresolved.add(key);
+
+        unresolvedImports.push({
+          source: file,
+          specifier: record.specifier,
+          kind: record.kind,
+          reason:
+            "Import appears to reference a repository file, but no matching analyzed file was found.",
+        });
+      }
+
+      return;
+    }
+
+    const dependency = packageName(record.specifier);
+
+    // Built-in Node.js modules are not external npm packages.
+    if (
+      BUILTIN_MODULES.has(record.specifier) ||
+      BUILTIN_MODULES.has(dependency) ||
+      BUILTIN_MODULES.has(`node:${dependency}`)
+    ) {
+      const key = `${file}|${record.specifier}`;
+
+      if (!seenBuiltins.has(key)) {
+        seenBuiltins.add(key);
+
+        nodeBuiltins.push({
+          source: file,
+          module: record.specifier,
+          kind: record.kind,
+        });
+      }
+
+      return;
+    }
+
+    // External packages are recorded separately.
+    externalImportRecords.push({
+      file,
+      record,
+    });
+
+    const key =
+      `${file}|${dependency}|${record.specifier}`;
+
+    if (!seenExternal.has(key)) {
+      seenExternal.add(key);
+
+      externalPackages.push({
+        source: file,
+        package: dependency,
+        specifier: record.specifier,
+        kind: record.kind,
+      });
+    }
+  });
+
+  const files = source.map(makeFile);
+
+  const fileById = new Map(
+    files.map((file) => [file.id, file])
+  );
+
+  const modules = collectModules(source);
+
+  const {
+    technologies,
+    technologyEvidence,
+  } = detectTechnologyEvidence(
+    allFiles,
+    externalImportRecords
+  );
+
+  // Every group is backed by actual scanned source files.
+  const groups = componentGroups(source);
+
+  const components = new Set(
+    groups.map((group) => group.type)
+  );
+
+  const metrics = calculateMetrics({
+    files,
+    modules,
+    dependencyEdges: dependencies,
+    components,
+  });
+
+  // System View relationships come exclusively from resolved imports.
+  const system = buildApplicationFlow({
+    groups,
+    dependencies,
+    fileById,
+  });
+
+  const views = {
+    system,
+    dependency: {
+      nodes: files,
+      edges: dependencies,
+      emptyState:
+        "No resolved internal imports were detected between the analyzed source files.",
+    },
+  };
+
+  // Direct dependents are calculated from verified dependency edges.
+  const impact = Object.fromEntries(
+    files.map((file) => [
+      file.id,
+      {
+        directDependents: dependencies
+          .filter((edge) => edge.target === file.id)
+          .map((edge) => edge.source),
+        indirectDependents: [],
+      },
+    ])
+  );
+
+  const dependencyView = buildDependencyView({
+    files,
+    dependencies,
+    modules,
+    cycles: metrics.cycles || [],
+    source,
+    unresolvedImports,
+    externalPackages,
+  });
+
+  // Calculate indirect dependents using the real dependency graph.
+  dependencyView.files.forEach((file) => {
+    impact[file.id].indirectDependents =
+      file.changeImpact.filter(
+        (id) =>
+          !impact[file.id].directDependents.includes(id)
+      );
+  });
+
+  const sourceImportCount = dependencies.length;
+
+  const summary = files.length
+    ? `${files.length} source files analyzed. ${sourceImportCount} resolved internal import relationships were used to build the dependency graph. System View edges represent imports between detected repository areas only.`
+    : "No source files with readable content were available for architecture analysis.";
+
+  return {
+    analysisVersion: ANALYSIS_VERSION,
+
+    technologies,
+    technologyEvidence,
+
+    files,
+    modules,
+
+    dependencies,
+    unresolvedImports,
+    externalPackages,
+    nodeBuiltins,
+
+    entryPoints: findEntryPoints(source),
+
+    metrics,
+    impact,
+
+    dependencyView,
+    views,
+
+    components: [...components],
+
+    summary,
+  };
 }
-function detectAi(files, technologies) {
-  const items = []; const add = (name, type, evidence) => { if (!items.some((item) => item.name === name)) items.push({ name, type, evidence, confidence: "high" }); }; technologies.filter((item) => AI_TECHNOLOGIES.has(item)).forEach((item) => add(item, "model", "package or source evidence"));
-  files.forEach((file) => { const text = file.content.toLowerCase(); if (/embed(?:ding|dings)/.test(text)) add("Embeddings", "embedding", file.path); if (/vector(?:store|db|database)|pinecone|weaviate|chroma|qdrant/.test(text)) add("Vector store", "retrieval", file.path); if (/retriev|\brag\b/.test(text)) add("Retriever", "retrieval", file.path); if (/prompt(?:template)?/.test(text)) add("Prompt construction", "prompt", file.path); if (/tool.?call|\bmcp\b|\.tools\b/.test(text)) add("Tool calling", "tool", file.path); if (/chunk(?:ing|er)|document processing|\bocr\b/.test(text)) add("Document processing", "processing", file.path); });
-  return items;
-}
-function featureModel(files) {
-  const stop = new Set(["src", "app", "components", "pages", "views", "lib", "utils", "frontend", "backend", "client", "server"]); const groups = new Map();
-  files.filter((file) => !isManifest(file.path)).forEach((file) => { const parts = file.path.split("/"); const words = `${file.path} ${path.posix.basename(file.path)}`.toLowerCase(); let name = parts.find((part) => !stop.has(part.toLowerCase()) && !/\.(js|jsx|ts|tsx|py)$/i.test(part)); if (/auth|login|signup|user/.test(words)) name = "Authentication"; else if (/architect|dependenc|flow|analy[sz]/.test(words)) name = "Architecture Analysis"; else if (/repo|github|branch|fileexplorer|codeviewer/.test(words)) name = "Repository Explorer"; else if (/dashboard|profile/.test(words)) name = "Dashboard"; if (!name) name = "Application"; const label = name.replace(/[-_]/g, " ").replace(/\b\w/g, (char) => char.toUpperCase()); const item = groups.get(label) || { id: `feature-${cleanId(label)}`, name: label, files: [], confidence: "medium" }; item.files.push(file.path); groups.set(label, item); });
-  return [...groups.values()].slice(0, 16);
-}
-function buildImpact(files, dependencies, modules, features, routes, security, ai, infrastructure) {
-  const all = new Map(files.map((file) => [file.id, { directDependents: [], indirectDependents: [], affectedModules: [], affectedFeatures: [], affectedRoutes: [], affectedSecurity: [], affectedAI: [], affectedInfrastructure: [], level: "LOW" }])); dependencies.forEach((item) => all.get(item.target)?.directDependents.push(item.source));
-  all.forEach((value, id) => { const seen = new Set(value.directDependents); const queue = [...seen]; while (queue.length) { const current = queue.shift(); dependencies.filter((item) => item.target === current).forEach((item) => { if (!seen.has(item.source)) { seen.add(item.source); queue.push(item.source); } }); } value.indirectDependents = [...seen].filter((item) => !value.directDependents.includes(item)); const related = [id, ...seen].map((item) => files.find((file) => file.id === item)?.path).filter(Boolean); value.affectedModules = modules.filter((item) => related.some((file) => item.files.includes(file))).map((item) => item.name); value.affectedFeatures = features.filter((item) => related.some((file) => item.files.includes(file))).map((item) => item.name); value.affectedRoutes = routes.filter((item) => related.includes(item.handler)).map((item) => `${item.method} ${item.path}`); value.affectedSecurity = security.items.filter((item) => related.includes(item.evidence)).map((item) => item.name); value.affectedAI = ai.filter((item) => related.includes(item.evidence)).map((item) => item.name); value.affectedInfrastructure = infrastructure.filter((item) => related.includes(item.evidence)).map((item) => item.name); const total = value.directDependents.length + value.indirectDependents.length; value.level = total >= 8 ? "HIGH" : total >= 3 ? "MEDIUM" : "LOW"; });
-  return Object.fromEntries(all);
-}
-function buildViews(model) {
-  const { files, folders, modules, dependencies, routes, dataFlows, infrastructure, security, ai, features, technologies, components, impact } = model;
-  const systemNodes = []; const systemEdges = []; const addSystem = (id, label, type, role, confidence = "high") => systemNodes.push(node(id, label, type, { role, confidence }));
-  if (components.has("frontend")) addSystem("system-frontend", "Frontend", "frontend", "Detected user-facing application area", "medium"); if (routes.length || components.has("backend")) addSystem("system-api", "API", "api", "Detected API / application boundary", routes.length ? "high" : "medium"); if (components.has("backend")) addSystem("system-backend", "Backend", "backend", "Detected backend application area", "medium"); technologies.filter((item) => DATA_TECHNOLOGIES.has(item)).slice(0, 1).forEach((item) => addSystem("system-database", item, "database", "Detected data technology")); if (technologies.includes("GitHub API")) addSystem("system-external", "GitHub API", "external", "Detected external service"); if (security.items.some((item) => item.type === "authentication")) addSystem("system-auth", "Authentication", "security", "Detected authentication evidence"); if (ai.length) addSystem("system-ai", "AI services", "ai", "Detected AI implementation"); if (infrastructure.length) addSystem("system-infrastructure", "Infrastructure", "infrastructure", "Detected deployment or operations evidence");
-  const systemIds = new Set(systemNodes.map((item) => item.id)); const connect = (source, target, relationship) => { if (systemIds.has(source) && systemIds.has(target)) systemEdges.push(edge(source, target, relationship)); }; connect("system-frontend", "system-api", "request"); connect("system-api", "system-backend", "dispatches"); connect("system-backend", "system-database", "uses"); connect("system-backend", "system-external", "uses"); connect("system-api", "system-auth", "protects"); connect("system-backend", "system-ai", "uses"); connect("system-infrastructure", "system-frontend", "deploys"); connect("system-infrastructure", "system-backend", "deploys");
-  const folderNodes = folders.map((folder) => node(`folder-${cleanId(folder.path)}`, folder.name, "folder", { path: folder.path, role: `${folder.files.length} analyzed files`, details: `${folder.files.length} files`, depth: folder.depth, confidence: "high" })); const folderEdges = folders.filter((folder) => folder.depth > 1).map((folder) => edge(`folder-${cleanId(path.posix.dirname(folder.path))}`, `folder-${cleanId(folder.path)}`, "contains", "high"));
-  const moduleNodes = modules.map((module) => node(module.id, module.name, componentForPath(module.path), { path: module.path, role: module.responsibility, details: `${module.files.length} important files`, files: module.files, technologies: module.technologies, confidence: module.confidence })); const moduleForFile = (filePath) => modules.find((item) => item.files.includes(filePath)); const moduleEdges = unique(dependencies.map((item) => { const source = moduleForFile(files.find((file) => file.id === item.source)?.path); const target = moduleForFile(files.find((file) => file.id === item.target)?.path); return source && target && source.id !== target.id ? `${source.id}|${target.id}` : ""; })).map((key) => { const [source, target] = key.split("|"); return edge(source, target, "depends on", "high"); });
-  const fileNodes = files.map((file) => node(file.id, file.name, "file", { ...file, label: file.name, role: file.role })); const fileEdges = dependencies.map((item) => ({ ...item, id: `imports-${cleanId(item.source)}-${cleanId(item.target)}` }));
-  const routeNodes = routes.flatMap((route) => [node(route.id, `${route.method} ${route.path}`, route.protected ? "protected" : "public", { path: route.handler, role: route.protected ? "Protected route" : "Public route", method: route.method, endpoint: route.path, confidence: route.confidence }), node(`request-handler-${cleanId(route.handler)}`, path.posix.basename(route.handler), "controller", { path: route.handler, role: "Route handler", confidence: "high" })]); const requestNodes = routeNodes.length ? [node("request-browser", "Browser", "user", { role: "HTTP client", confidence: "medium" }), ...routeNodes, node("request-response", "Response", "response", { role: "HTTP response", confidence: "medium" })] : []; const requestEdges = routes.flatMap((route) => [edge("request-browser", route.id, route.method === "USE" ? "middleware" : `${route.method} ${route.path}`), edge(route.id, `request-handler-${cleanId(route.handler)}`, "handles"), edge(`request-handler-${cleanId(route.handler)}`, "request-response", "returns", "medium")]);
-  const featureNodes = features.map((feature) => node(feature.id, feature.name, "feature", { role: `${feature.files.length} related files`, details: feature.files.slice(0, 5).join(", "), files: feature.files, confidence: feature.confidence })); const featureEdges = features.flatMap((feature) => feature.files.slice(0, 8).filter((file) => files.some((item) => item.path === file)).map((file) => edge(feature.id, files.find((item) => item.path === file).id, "implements", "medium")));
-  const infrastructureNodes = infrastructure.map((item) => node(`infrastructure-${cleanId(item.name)}`, item.name, "infrastructure", { role: item.type, evidence: item.evidence, confidence: item.confidence })); const infrastructureEdges = infrastructureNodes.flatMap((item) => ["system-frontend", "system-backend"].filter((target) => systemIds.has(target)).map((target) => edge(item.id, target, "deploys", "medium")));
-  const securityNodes = [...security.items.map((item) => node(`security-${cleanId(item.name)}`, item.name, "security", { role: item.type, evidence: item.evidence, confidence: item.confidence })), ...security.envNames.map((name) => node(`secret-${cleanId(name)}`, name, "secret", { role: "Environment variable name only", confidence: "high" }))]; const securityEdges = securityNodes.slice(1).map((item) => edge(securityNodes[0]?.id, item.id, "protects", "medium")).filter((item) => item.source);
-  const aiNodes = ai.map((item) => node(`ai-${cleanId(item.name)}`, item.name, "ai", { role: item.type, evidence: item.evidence, confidence: item.confidence })); const aiEdges = aiNodes.slice(1).map((item, index) => edge(aiNodes[index].id, item.id, "processes", "medium")); const firstImpact = files.find((file) => impact[file.id]?.directDependents.length) || files[0]; const impactNodes = firstImpact ? [node(firstImpact.id, firstImpact.name, "impact", { ...firstImpact, role: "Selected file", impact: impact[firstImpact.id] }), ...(impact[firstImpact.id]?.directDependents || []).map((id) => { const file = files.find((item) => item.id === id); return file && node(file.id, file.name, "file", { ...file, role: "Directly dependent", impact: impact[file.id] }); }).filter(Boolean)] : []; const impactEdges = firstImpact ? (impact[firstImpact.id]?.directDependents || []).map((id) => edge(id, firstImpact.id, "depends on")) : [];
-  return { system: graph(systemNodes, systemEdges, "No major systems could be reliably detected from the analyzed repository evidence."), folder: graph(folderNodes, folderEdges, "No folders with analyzable source files were detected."), module: graph(moduleNodes, moduleEdges, "No source modules could be reliably inferred."), dependency: graph(fileNodes, fileEdges, "No resolved internal imports were detected."), dataFlow: graph(dataFlows.nodes.map((item) => ({ ...item, role: item.role || "Detected flow step" })), dataFlows.edges, "No evidence-backed data flow could be derived."), requestFlow: graph(requestNodes, requestEdges, "No HTTP route definitions were detected in the analyzed source files."), file: graph(fileNodes, fileEdges, "No analyzable files were available."), feature: graph([...featureNodes, ...fileNodes], featureEdges, "No feature grouping could be inferred from the analyzed source files."), infrastructure: graph(infrastructureNodes, infrastructureEdges, "No deployment or infrastructure evidence was identified in this repository."), security: graph(securityNodes, securityEdges, "No authentication or protected-boundary evidence was identified in this repository."), ai: graph(aiNodes, aiEdges, "No AI architecture detected. This repository does not contain enough evidence of an AI processing pipeline."), changeImpact: graph(impactNodes, impactEdges, "No file dependency evidence is available for impact analysis.") };
-}
-function buildInsights({ components, metrics, technologies, dependencies, security, ai, infrastructure }) {
-  const insights = []; if (components.has("frontend") && components.has("backend")) insights.push({ level: "good", text: "Frontend and backend source areas are structurally separated." }); if (technologies.some((item) => DATA_TECHNOLOGIES.has(item))) insights.push({ level: "good", text: "A data-layer technology is explicitly detected from dependencies or source code." }); if (security.items.length) insights.push({ level: "good", text: "Security-related implementation evidence was detected and is available in Security View." }); if (ai.length) insights.push({ level: "good", text: "AI-related implementation evidence was detected and is available in AI View." }); if (infrastructure.length) insights.push({ level: "good", text: "Deployment or operations evidence was detected and is available in Infrastructure View." }); metrics.cycles.forEach((cycle) => insights.push({ level: "warning", text: `Circular dependency detected: ${cycle.map((id) => id.replace(/^file-/, "")).join(" → ")}.` })); const count = dependencies.reduce((result, item) => ({ ...result, [item.source]: (result[item.source] || 0) + 1 }), {}); const coupled = Object.entries(count).find(([, total]) => total >= 8); if (coupled) insights.push({ level: "warning", text: `High dependency fan-out detected for ${coupled[0].replace(/^file-/, "")}.` }); return insights.length ? insights : [{ level: "info", text: "Architecture is based only on the analyzed repository structure and source evidence." }];
-}
-function summary(technologies, components, routes) { const frontend = technologies.find((item) => ["React", "Next.js", "Vue", "Angular"].includes(item)); const backend = technologies.find((item) => ["Express", "FastAPI", "Django", "Spring Boot", "Fastify", "Koa"].includes(item)); const data = technologies.find((item) => DATA_TECHNOLOGIES.has(item)); const parts = []; if (frontend) parts.push(`This repository contains a ${frontend} frontend`); else if (components.has("frontend")) parts.push("This repository contains a detected frontend"); else parts.push("This repository contains analyzed application source"); if (backend) parts.push(`connected to a ${backend} backend`); else if (components.has("backend")) parts.push("with a detected backend area"); let text = `${parts.join(" ")}.`; if (routes.length) text += ` ${routes.length} route definition${routes.length === 1 ? " is" : "s are"} detected.`; if (data) text += ` ${data} is detected as a data-layer technology.`; return text; }
-function buildArchitecture(loadedFiles) {
-  const source = loadedFiles.filter((file) => file.content !== undefined); const paths = new Set(source.map((file) => file.path)); const imports = new Map(source.map((file) => [file.path, parseImports(file.content || "", file.path)])); const importedBy = new Map(source.map((file) => [file.path, []])); const direct = []; source.forEach((file) => imports.get(file.path).forEach((specifier) => { const target = resolveRelativeImport(specifier, file.path, paths); if (target) { direct.push({ source: `file-${cleanId(file.path)}`, target: `file-${cleanId(target)}`, relationship: "imports", confidence: "high" }); importedBy.get(target).push(file.path); } }));
-  const files = source.map((file) => makeFile(file, imports.get(file.path), importedBy.get(file.path) || [])); const folders = folderModel(source); const modules = collectModules(source); const technologies = detectTechnologies(source); const components = new Set(source.map((file) => componentForPath(file.path))); const routes = detectRoutes(source); const dataFlows = buildApplicationFlow({ files: source, technologies, entries: findEntryPoints(source), components }); const infrastructure = detectInfrastructure(source); const security = detectSecurity(source); const ai = detectAi(source, technologies); const features = featureModel(source); const metrics = calculateMetrics({ files: source, modules, dependencyEdges: direct, components }); const impact = buildImpact(files, direct, modules, features, routes, security, ai, infrastructure); const model = { technologies, files, folders, modules, features, dependencies: direct, routes, dataFlows, requestFlows: routes, infrastructure, security, ai, impact, metrics, entryPoints: findEntryPoints(source), components }; const insights = buildInsights({ components, metrics, technologies, dependencies: direct, security, ai, infrastructure }); const dependencyView = buildDependencyView({ files, dependencies: direct, modules, impact, cycles: metrics.cycles, source, routes }); return { ...model, layers: modules.map((item) => ({ name: item.name, path: item.path, role: item.responsibility })), summary: summary(technologies, components, routes), insights, dependencyView, views: buildViews(model) };
-}
-module.exports = { buildArchitecture };
+
+module.exports = {
+  ANALYSIS_VERSION,
+  buildArchitecture,
+};

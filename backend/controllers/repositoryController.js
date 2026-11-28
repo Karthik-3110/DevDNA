@@ -20,6 +20,8 @@ const BINARY_EXTENSIONS = new Set([
 ]);
 const MAX_FOLDER_DOWNLOAD_FILES = 150;
 const MAX_FOLDER_DOWNLOAD_BYTES = 25 * 1024 * 1024;
+const ACTIVITY_PAGE_SIZE = 20;
+const MAX_ACTIVITY_COMMITS = 5000;
 
 function requireSegment(value, label, pattern) {
   const cleanValue = String(value || "").trim();
@@ -49,6 +51,41 @@ function getSafeRef(value) {
     throw error;
   }
   return ref;
+}
+
+function getSafeActivityDate(value, label, endOfDay = false) {
+  const date = String(value || "").trim();
+  if (!date) return "";
+  const parsed = new Date(`${date}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) {
+    const error = new Error(`Invalid ${label}`);
+    error.status = 400;
+    throw error;
+  }
+  return `${date}T${endOfDay ? "23:59:59.999" : "00:00:00.000"}Z`;
+}
+
+function getActivityPage(value) {
+  const page = Number.parseInt(String(value || "1"), 10);
+  if (!Number.isInteger(page) || page < 1 || page > 500) {
+    const error = new Error("Invalid activity page");
+    error.status = 400;
+    throw error;
+  }
+  return page;
+}
+
+function getActivityContributor(value) {
+  const contributor = String(value || "").trim();
+  if (!contributor) return "";
+  // GitHub accepts a username or commit email in the `author` filter. Keep it
+  // deliberately conservative because this value is forwarded upstream.
+  if (contributor.length > 254 || /[\0\r\n]/.test(contributor)) {
+    const error = new Error("Invalid contributor");
+    error.status = 400;
+    throw error;
+  }
+  return contributor;
 }
 
 function getSafePath(value) {
@@ -276,6 +313,125 @@ async function getRepositoryBranches(request, response) {
   }
 }
 
+function commitDate(commit) {
+  return commit?.commit?.author?.date || commit?.commit?.committer?.date || "";
+}
+
+function contributorFromCommit(commit) {
+  const login = commit?.author?.login || "";
+  const email = commit?.commit?.author?.email || "";
+  const id = login || email;
+  if (!id) return null;
+  return {
+    id,
+    name: commit?.author?.login || commit?.commit?.author?.name || id,
+    avatarUrl: commit?.author?.avatar_url || "",
+  };
+}
+
+function serializeActivityCommit(commit, detail) {
+  const files = Array.isArray(detail?.files) ? detail.files.map((file) => ({
+    filename: file.filename || "",
+    status: file.status || "modified",
+    additions: Number(file.additions || 0),
+    deletions: Number(file.deletions || 0),
+  })) : [];
+  const author = contributorFromCommit(detail || commit) || { id: "", name: "Unknown author", avatarUrl: "" };
+  return {
+    sha: commit.sha || detail?.sha || "",
+    shortSha: (commit.sha || detail?.sha || "").slice(0, 7),
+    message: detail?.commit?.message || commit?.commit?.message || "No commit message",
+    date: commitDate(detail) || commitDate(commit),
+    author,
+    htmlUrl: detail?.html_url || commit?.html_url || "",
+    additions: Number(detail?.stats?.additions || 0),
+    deletions: Number(detail?.stats?.deletions || 0),
+    changedFiles: files.length,
+    files,
+  };
+}
+
+async function getRepositoryActivity(request, response) {
+  try {
+    const { owner, repo } = getRepositoryParams(request);
+    const branch = getSafeRef(request.query.branch);
+    const contributor = getActivityContributor(request.query.contributor);
+    const since = getSafeActivityDate(request.query.since, "start date");
+    const until = getSafeActivityDate(request.query.until, "end date", true);
+    const page = getActivityPage(request.query.page);
+    if (since && until && new Date(since) > new Date(until)) {
+      const error = new Error("Start date must be before end date");
+      error.status = 400;
+      throw error;
+    }
+
+    const params = { per_page: 100 };
+    if (branch) params.sha = branch;
+    if (contributor) params.author = contributor;
+    if (since) params.since = since;
+    if (until) params.until = until;
+
+    const commits = [];
+    let historyTruncated = false;
+    for (let githubPage = 1; commits.length < MAX_ACTIVITY_COMMITS; githubPage += 1) {
+      const result = await githubRequest(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits`,
+        { ...params, page: githubPage },
+        { priority: "interactive", resourceType: "commits" },
+      );
+      commits.push(...result);
+      if (result.length < 100) break;
+      if (commits.length >= MAX_ACTIVITY_COMMITS) historyTruncated = true;
+    }
+
+    const contributors = new Map();
+    const days = new Map();
+    for (const commit of commits) {
+      const date = commitDate(commit);
+      const day = date ? date.slice(0, 10) : "";
+      if (day) days.set(day, (days.get(day) || 0) + 1);
+      const author = contributorFromCommit(commit);
+      if (author && !contributors.has(author.id.toLowerCase())) contributors.set(author.id.toLowerCase(), author);
+    }
+
+    const offset = (page - 1) * ACTIVITY_PAGE_SIZE;
+    const pageCommits = commits.slice(offset, offset + ACTIVITY_PAGE_SIZE);
+    const detailedResults = await Promise.all(pageCommits.map(async (commit) => {
+      const detail = await githubRequest(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(commit.sha)}`,
+        {},
+        { priority: "interactive", resourceType: "commit" },
+      );
+      return { commit: serializeActivityCommit(commit, detail), stale: isStaleGitHubData(detail) };
+    }));
+    const detailedCommits = detailedResults.map((result) => result.commit);
+
+    return response.json({
+      summary: {
+        totalCommits: commits.length,
+        activeDays: days.size,
+        contributors: contributors.size,
+        lastCommit: commitDate(commits[0]),
+      },
+      contributors: [...contributors.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      days: [...days.entries()].map(([date, count]) => ({ date, count })),
+      commits: detailedCommits,
+      pagination: {
+        page,
+        pageSize: ACTIVITY_PAGE_SIZE,
+        total: commits.length,
+        totalPages: Math.ceil(commits.length / ACTIVITY_PAGE_SIZE),
+        hasNextPage: offset + ACTIVITY_PAGE_SIZE < commits.length,
+        hasPreviousPage: page > 1,
+      },
+      historyTruncated,
+      cache: { stale: commits.some(isStaleGitHubData) || detailedResults.some((result) => result.stale) },
+    });
+  } catch (error) {
+    return sendRepositoryError(response, error, "repository activity");
+  }
+}
+
 async function getRepositoryContents(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
@@ -483,6 +639,7 @@ module.exports = {
   getUserRepositories,
   getRepository,
   getRepositoryBranches,
+  getRepositoryActivity,
   getRepositoryContents,
   getRepositoryArchitecture,
   getRepositoryPreview,
