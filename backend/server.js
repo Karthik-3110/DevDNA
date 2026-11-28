@@ -2,7 +2,7 @@ require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
-const { connectDB } = require("./config/db");
+const { connectDB, isDatabaseConnected } = require("./config/db");
 const userRoutes = require("./routes/userRoutes");
 const repositoryRoutes = require("./routes/repositoryRoutes");
 const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubService");
@@ -62,6 +62,21 @@ app.use((error, request, response, next) => {
 app.get("/", (request, response) => {
   response.json({
     message: "DevDNA backend is running",
+  });
+});
+
+// Safe for Render, load balancers, and local troubleshooting. It intentionally
+// exposes no environment values, credentials, cached payloads, or job details.
+app.get("/health", (request, response) => {
+  const databaseConnected = isDatabaseConnected();
+  const databaseRequired = process.env.NODE_ENV === "production" || Boolean(process.env.MONGO_URI);
+  const healthy = !databaseRequired || databaseConnected;
+  return response.status(healthy ? 200 : 503).json({
+    status: healthy ? "ok" : "degraded",
+    service: "devdna-backend",
+    database: databaseConnected ? "connected" : databaseRequired ? "unavailable" : "not-configured",
+    uptimeSeconds: Math.floor(process.uptime()),
+    timestamp: new Date().toISOString(),
   });
 });
 
