@@ -189,6 +189,13 @@ export default function DashboardPage() {
     }
     setActiveSection(section);
     setWhyOpen(false);
+
+    // Reset scroll position so the new section starts at the top
+    window.scrollTo(0, 0);
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+    const mainEl = document.getElementById("main-content");
+    if (mainEl) mainEl.scrollTop = 0;
   };
 
   let content;
@@ -565,12 +572,11 @@ function DnaPanel({ profile, open, setOpen }) {
 
 function LanguageSummary({ profile }) {
   const data = (Array.isArray(profile.topLanguages) ? profile.topLanguages : [])
-    .slice(0, 5)
     .map((item) => ({ ...item, percentage: number(item.percentage) }))
     .filter((item) => item.name && item.percentage > 0);
   const [activeLanguage, setActiveLanguage] = useState(null);
   const activeItem = data.find((item) => item.name === activeLanguage);
-  const displayedShare = Math.round(data.reduce((sum, item) => sum + item.percentage, 0));
+  const displayedShare = data.reduce((sum, item) => sum + item.percentage, 0);
 
   return (
     <section className={`${PANEL} group relative overflow-hidden p-5 sm:p-6`}>

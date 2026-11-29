@@ -218,26 +218,22 @@ export default function ArchitecturePanel({ owner, repo, branch, branches = [], 
     };
   }, [branch, owner, repo]);
 
-  if (loading && !architecture) return <Loading />;
+  if (loading && !architecture) {
+    return (
+      <SkeletonPanel
+        repo={repo}
+        owner={owner}
+        branch={branch}
+        branches={branches}
+        onBranchChange={onBranchChange}
+      />
+    );
+  }
   if (error && !architecture) return <Failure message={error} retry={regenerate} />;
 
   return (
-    <section className="mt-6 space-y-4">
+    <section className="mt-6 space-y-4 transition-opacity duration-300">
       <PanelHeader architecture={architecture} owner={owner} repo={repo} branch={branch} branches={branches} onBranchChange={onBranchChange} regenerate={regenerate} />
-
-      {architecture?.syncing ? (
-        <div className="rounded-[24px] border border-blue-200 bg-blue-50/70 p-6 text-center shadow-sm">
-          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-blue-700 animate-spin">
-            <RefreshCw size={20} />
-          </div>
-          <h3 className="mt-3 text-base font-extrabold text-slate-900">
-            {architecture.stale ? "Refreshing architecture…" : "Synchronizing source snapshot…"}
-          </h3>
-          <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-            {architecture.summary || "Analyzing repository code in the background. The architecture graph will automatically appear momentarily."}
-          </p>
-        </div>
-      ) : null}
 
       <SystemView architecture={architecture} repo={repo} />
     </section>
@@ -986,21 +982,147 @@ function EmptyState({ message }) {
     </div>
   );
 }
-function Loading() {
+/* ========================================================================
+   SKELETON GRAPH LOADER — clean, modern placeholder diagram with subtle pulse
+   ======================================================================== */
+function SkeletonGraph({ height = "h-[420px] sm:h-[560px]" }) {
   return (
-    <div className="mt-6 rounded-[24px] border border-slate-200 bg-white p-7 shadow-sm">
-      <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Analyzing repository</p>
-      <h2 className="mt-2 text-xl font-extrabold text-slate-900">Building architecture intelligence…</h2>
-      <div className="mt-6 grid gap-3 sm:grid-cols-3">
-        {["Scanning repository", "Resolving imports and boundaries", "Calculating verified dependency paths"].map((step, index) => (
-          <div key={step} className="rounded-xl border border-blue-100 bg-blue-50/60 p-4">
-            <p className="text-xs font-bold text-blue-700">0{index + 1}</p>
-            <p className="mt-2 text-sm font-semibold text-slate-700">{step}</p>
-            <div className="mt-3 h-1.5 animate-pulse rounded bg-blue-200" />
-          </div>
-        ))}
+    <div className={`relative ${height} min-w-0 overflow-hidden bg-slate-50 flex items-center justify-center p-6 select-none`}>
+      {/* Background grid dots matching ReactFlow */}
+      <div
+        className="absolute inset-0 opacity-40 pointer-events-none"
+        style={{
+          backgroundImage: "radial-gradient(#93c5fd 1px, transparent 1px)",
+          backgroundSize: "20px 20px",
+        }}
+      />
+
+      {/* SVG Connecting lines between placeholder nodes */}
+      <svg className="absolute inset-0 w-full h-full pointer-events-none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="skel-line-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#cbd5e1" stopOpacity="0.4" />
+            <stop offset="50%" stopColor="#93c5fd" stopOpacity="0.8" />
+            <stop offset="100%" stopColor="#cbd5e1" stopOpacity="0.4" />
+          </linearGradient>
+        </defs>
+        {/* Curved connecting line: Client to API */}
+        <path
+          d="M 280 180 C 350 180, 370 270, 440 270"
+          stroke="url(#skel-line-grad)"
+          strokeWidth="2"
+          strokeDasharray="4 4"
+          fill="none"
+          className="animate-pulse"
+        />
+        {/* Curved connecting line: API to Service */}
+        <path
+          d="M 620 270 C 690 270, 710 270, 780 270"
+          stroke="url(#skel-line-grad)"
+          strokeWidth="2"
+          strokeDasharray="4 4"
+          fill="none"
+          className="animate-pulse"
+        />
+        {/* Curved connecting line: Service to Database */}
+        <path
+          d="M 880 300 C 880 370, 790 410, 700 410"
+          stroke="url(#skel-line-grad)"
+          strokeWidth="2"
+          strokeDasharray="4 4"
+          fill="none"
+          className="animate-pulse"
+        />
+        {/* Curved connecting line: API to Database */}
+        <path
+          d="M 530 300 C 530 370, 600 410, 680 410"
+          stroke="url(#skel-line-grad)"
+          strokeWidth="2"
+          strokeDasharray="4 4"
+          fill="none"
+          className="animate-pulse"
+        />
+      </svg>
+
+      {/* Placeholder nodes placed in system layout */}
+      <div className="relative w-full max-w-4xl h-full flex flex-col justify-between py-6">
+        {/* Top layer (Client / Entry) */}
+        <div className="flex justify-start pl-8 sm:pl-16">
+          <SkeletonNode width="w-[188px]" iconColor="bg-blue-200" titleWidth="w-24" />
+        </div>
+
+        {/* Middle layer (API & Backend / Services) */}
+        <div className="flex justify-center gap-12 sm:gap-24">
+          <SkeletonNode width="w-[188px]" iconColor="bg-indigo-200" titleWidth="w-28" />
+          <SkeletonNode width="w-[188px]" iconColor="bg-purple-200" titleWidth="w-20" />
+        </div>
+
+        {/* Bottom layer (Database & Models) */}
+        <div className="flex justify-center">
+          <SkeletonNode width="w-[188px]" iconColor="bg-sky-200" titleWidth="w-32" />
+        </div>
       </div>
     </div>
+  );
+}
+
+function SkeletonNode({ width = "w-[188px]", iconColor = "bg-slate-200", titleWidth = "w-24" }) {
+  return (
+    <div className={`${width} rounded-xl border border-slate-200/80 bg-white/95 px-3 py-2.5 shadow-sm backdrop-blur-xs`}>
+      <div className="flex items-start gap-2.5">
+        <div className={`mt-0.5 h-4 w-4 shrink-0 rounded-md ${iconColor} animate-pulse`} />
+        <div className="min-w-0 flex-1 space-y-1.5 py-0.5">
+          <div className={`h-3 ${titleWidth} rounded bg-slate-200 animate-pulse`} />
+          <div className="h-2 w-16 rounded bg-slate-100 animate-pulse" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SkeletonPanel({ repo, owner, branch, branches, onBranchChange }) {
+  return (
+    <section className="mt-6 space-y-4 transition-opacity duration-300">
+      {/* Stable Header Skeleton */}
+      <header className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Architecture</p>
+            <h2 className="mt-1 text-2xl font-extrabold text-slate-950">{repo}</h2>
+            <p className="mt-1 text-sm text-slate-500">Architecture analysis for {owner}/{repo}</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <div className="h-6 w-20 rounded-full bg-blue-50/80 border border-blue-100 animate-pulse" />
+              <div className="h-6 w-24 rounded-full bg-blue-50/80 border border-blue-100 animate-pulse" />
+              <div className="h-6 w-16 rounded-full bg-blue-50/80 border border-blue-100 animate-pulse" />
+            </div>
+            <div className="mt-3.5 h-3 w-48 rounded bg-slate-100 animate-pulse" />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700">
+              <GitBranch size={15} className="text-blue-700" />
+              <select aria-label="Architecture branch" value={branch} onChange={onBranchChange} className="max-w-36 cursor-pointer bg-transparent outline-none">
+                {branches.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+              </select>
+            </label>
+            <button type="button" disabled className="inline-flex items-center gap-2 rounded-xl bg-slate-200 px-3 py-2 text-sm font-bold text-slate-400 cursor-not-allowed">
+              <RefreshCw size={15} />Re-analyze
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Stable Canvas Shell containing Skeleton Diagram */}
+      <section className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">System View</p>
+            <p className="mt-1 text-sm text-slate-500">The major parts of this repository and how a request flows through them.</p>
+          </div>
+          <div className="h-8 w-28 rounded-xl bg-slate-100 animate-pulse" />
+        </div>
+        <SkeletonGraph />
+      </section>
+    </section>
   );
 }
 function Failure({ title = "Architecture analysis failed", message, retry }) {

@@ -35,15 +35,37 @@ function getTopLanguages(repos) {
     return [];
   }
 
-  return Object.entries(languageCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
-    .map(([name, count]) => {
-      return {
-        name,
-        percentage: Math.round((count / total) * 100),
-      };
-    });
+  const MAX_SLICES = 5;
+  const sorted = Object.entries(languageCounts).sort((a, b) => b[1] - a[1]);
+
+  // Build display entries: top N languages plus "Other" for the rest.
+  let entries;
+  if (sorted.length <= MAX_SLICES) {
+    entries = sorted.map(([name, count]) => ({ name, count }));
+  } else {
+    const top = sorted.slice(0, MAX_SLICES - 1);
+    const otherCount = sorted.slice(MAX_SLICES - 1).reduce((sum, [, count]) => sum + count, 0);
+    entries = [
+      ...top.map(([name, count]) => ({ name, count })),
+      { name: "Other", count: otherCount },
+    ];
+  }
+
+  // Largest-remainder (Hare-Niemeyer) rounding so displayed values sum to
+  // exactly 100 while staying as close as possible to the true proportions.
+  const exact = entries.map((entry) => (entry.count / total) * 100);
+  const floored = exact.map(Math.floor);
+  let remainder = 100 - floored.reduce((sum, value) => sum + value, 0);
+  const remainders = exact.map((value, index) => ({ index, frac: value - floored[index] }));
+  remainders.sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < remainder; i += 1) {
+    floored[remainders[i].index] += 1;
+  }
+
+  return entries.map((entry, index) => ({
+    name: entry.name,
+    percentage: floored[index],
+  }));
 }
 
 function getDeveloperDNA(repos) {
