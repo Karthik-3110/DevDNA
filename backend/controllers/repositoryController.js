@@ -292,10 +292,17 @@ async function getRepository(request, response) {
     requirePersistentCache();
     const { owner, repo } = getRepositoryParams(request);
     const repository = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {}, { includeTopics: true });
-    // Opening a repository schedules a bounded source snapshot. Profile search
-    // intentionally never takes this path.
-    const snapshot = await queueSnapshot(owner, repo, repository.default_branch, repository.default_branch).catch(() => null);
-    return response.json({ repository: serializeRepository(repository), cache: { stale: isStaleGitHubData(repository), status: isStaleGitHubData(repository) ? "stale" : "updated" }, snapshot: snapshot || { status: "failed" } });
+    // Opening a repository ensures a bounded source snapshot if one doesn't exist yet.
+    const defaultBranch = repository.default_branch || "main";
+    const current = await getSnapshotStatus(owner, repo, defaultBranch);
+    const snapshot = current?.status === "ready"
+      ? current
+      : await queueSnapshot(owner, repo, defaultBranch, defaultBranch).catch(() => null);
+    return response.json({
+      repository: serializeRepository(repository),
+      cache: { stale: isStaleGitHubData(repository), status: isStaleGitHubData(repository) ? "stale" : "updated" },
+      snapshot: snapshot || { status: "failed" },
+    });
   } catch (error) {
     return sendRepositoryError(response, error, "repository");
   }
@@ -474,7 +481,7 @@ async function getRepositoryContents(request, response) {
 async function getRepositoryArchitecture(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
-    const branch = getSafeRef(request.query.branch);
+    let branch = getSafeRef(request.query.branch);
     if (!branch) {
       const repository = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
       if (!repository.default_branch) {
@@ -482,13 +489,16 @@ async function getRepositoryArchitecture(request, response) {
         error.status = 400;
         throw error;
       }
-      const current = await getSnapshotStatus(owner, repo, repository.default_branch);
-      const snapshot = current?.status === "ready" ? current : await queueSnapshot(owner, repo, repository.default_branch, repository.default_branch);
-      return response.json(await scanRepository(owner, repo, repository.default_branch, snapshot));
+      branch = repository.default_branch;
     }
+
     const current = await getSnapshotStatus(owner, repo, branch);
-    const snapshot = current?.status === "ready" ? current : await queueSnapshot(owner, repo, branch, branch);
-    return response.json(await scanRepository(owner, repo, branch, snapshot));
+    let snapshot = current;
+    if (!current || current.status === "failed") {
+      snapshot = await queueSnapshot(owner, repo, branch, branch).catch(() => null);
+    }
+    const architecture = await scanRepository(owner, repo, branch, snapshot);
+    return response.json(architecture);
   } catch (error) {
     return sendRepositoryError(response, error, "repository architecture");
   }

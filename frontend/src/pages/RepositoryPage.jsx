@@ -33,6 +33,7 @@ import {
   fetchBranches,
   fetchRepository,
   fetchRepositoryActivity,
+  fetchRepositoryArchitecture,
   fetchRepositoryContents,
   repositoryDownloadUrl,
 } from "../lib/githubApi";
@@ -100,6 +101,7 @@ export default function RepositoryPage() {
   const [treeError, setTreeError] = useState("");
   const [selectedPath, setSelectedPath] = useState("");
 
+  const [fileCache, setFileCache] = useState({});
   const [fileResult, setFileResult] = useState(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState("");
@@ -249,12 +251,13 @@ export default function RepositoryPage() {
         setBranch(initialBranch);
 
         if (initialBranch) {
-          const rootItems =
-            await loadDirectory(
-              "",
-              initialBranch
-            );
+          // Parallelize initial root directory and README candidate search
+          const rootPromise = loadDirectory("", initialBranch);
+          
+          // Pre-warm architecture cache in the background right on repo entry
+          fetchRepositoryArchitecture(owner, repo, initialBranch).catch(() => {});
 
+          const rootItems = await rootPromise;
           if (live) {
             await loadReadme(
               rootItems,
@@ -346,19 +349,31 @@ export default function RepositoryPage() {
 
   async function selectFile(path) {
     setSelectedPath(path);
-    setFileLoading(true);
-    setFileError("");
     setFilesOpen(false);
 
+    const cacheKey = `${branch}:${path}`;
+    if (fileCache[cacheKey]) {
+      setFileResult(fileCache[cacheKey]);
+      setFileLoading(false);
+      setFileError("");
+      return;
+    }
+
+    setFileLoading(true);
+    setFileError("");
+
     try {
-      setFileResult(
-        await fetchRepositoryContents(
-          owner,
-          repo,
-          path,
-          branch
-        )
+      const result = await fetchRepositoryContents(
+        owner,
+        repo,
+        path,
+        branch
       );
+      setFileResult(result);
+      setFileCache((prev) => ({
+        ...prev,
+        [cacheKey]: result,
+      }));
     } catch (loadError) {
       setFileResult(null);
 

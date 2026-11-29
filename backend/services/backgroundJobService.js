@@ -44,6 +44,7 @@ async function claimJob() {
 async function runJob(job) {
   // Lazy imports prevent a service initialization cycle.
   if (job.type === "snapshot") return require("./repositorySnapshotService").createSnapshot(job.payload);
+  if (job.type === "architecture") return require("../utils/architecture/repositoryScanner").scanRepository(job.payload.owner, job.payload.repository, job.payload.branch, { commitSha: job.payload.commitSha });
   if (job.type === "index") return require("./repositoryRagService").indexRepository(job.payload.owner, job.payload.repository, job.payload.branch, false, job.payload.commitSha);
   throw new Error(`Unknown background job type: ${job.type}`);
 }

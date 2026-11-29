@@ -122,9 +122,9 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
   useEffect(() => { setEdges(graphEdges); }, [graphEdges, setEdges]);
   useEffect(() => {
     if (!instance || !graphNodes.length) return undefined;
-    const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 350, maxZoom: 1.1 }));
+    const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 250, maxZoom: 1.1 }));
     return () => window.cancelAnimationFrame(frame);
-  }, [instance, graphNodes]);
+  }, [instance, graphNodes.length]);
 
   if (!graphNodes.length) {
     return (
@@ -145,6 +145,7 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
         onNodeMouseLeave={() => setHover(null)}
         onInit={(inst) => { setInstance(inst); onInstance?.(inst); }}
         fitView minZoom={0.2} maxZoom={1.6} proOptions={{ hideAttribution: true }} aria-label={ariaLabel}
+        onlyRenderVisibleElements
       >
         <Background gap={20} size={1} color="#dbeafe" />
         <MiniMap nodeColor={(n) => COLORS[n.data?.nodeType || n.data?.type] || COLORS.file} maskColor="rgba(241,245,249,.72)" pannable zoomable />
@@ -167,29 +168,76 @@ export default function ArchitecturePanel({ owner, repo, branch, branches = [], 
   const [architecture, setArchitecture] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const pollTimerRef = useRef(null);
 
-  const regenerate = useCallback(async () => {
+  const fetchArchitecture = useCallback(async (isBackground = false) => {
     if (!branch) return;
-    setLoading(true); setError("");
+    // Cache-first: if we already have architecture loaded or cached, do not flash loading screen
+    if (!isBackground && !architecture) {
+      setLoading(true);
+      setError("");
+    }
     try {
-      const result = await fetchRepositoryArchitecture(owner, repo, branch, { force: true });
+      const result = await fetchRepositoryArchitecture(owner, repo, branch, { force: !isBackground });
       setArchitecture(result);
+
+      // If the snapshot is still syncing in the background, poll periodically until ready
+      if (result?.syncing) {
+        if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = setTimeout(() => {
+          fetchArchitecture(true);
+        }, 3000);
+      } else {
+        if (pollTimerRef.current) {
+          clearTimeout(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+      }
     } catch (reason) {
-      setArchitecture(null);
-      setError(getProfileErrorMessage(reason, "Unable to determine the repository architecture."));
+      if (!isBackground && !architecture) {
+        setArchitecture(null);
+        setError(getProfileErrorMessage(reason, "Unable to determine the repository architecture."));
+      }
     } finally {
       setLoading(false);
     }
+  }, [branch, owner, repo, architecture]);
+
+  const regenerate = useCallback(() => {
+    setLoading(true);
+    fetchArchitecture(false);
+  }, [fetchArchitecture]);
+
+  useEffect(() => {
+    fetchArchitecture(false);
+    return () => {
+      if (pollTimerRef.current) {
+        clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
   }, [branch, owner, repo]);
 
-  useEffect(() => { regenerate(); }, [regenerate]);
-
-  if (loading) return <Loading />;
-  if (error) return <Failure message={error} retry={regenerate} />;
+  if (loading && !architecture) return <Loading />;
+  if (error && !architecture) return <Failure message={error} retry={regenerate} />;
 
   return (
     <section className="mt-6 space-y-4">
       <PanelHeader architecture={architecture} owner={owner} repo={repo} branch={branch} branches={branches} onBranchChange={onBranchChange} regenerate={regenerate} />
+
+      {architecture?.syncing ? (
+        <div className="rounded-[24px] border border-blue-200 bg-blue-50/70 p-6 text-center shadow-sm">
+          <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-blue-700 animate-spin">
+            <RefreshCw size={20} />
+          </div>
+          <h3 className="mt-3 text-base font-extrabold text-slate-900">
+            {architecture.stale ? "Refreshing architecture…" : "Synchronizing source snapshot…"}
+          </h3>
+          <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
+            {architecture.summary || "Analyzing repository code in the background. The architecture graph will automatically appear momentarily."}
+          </p>
+        </div>
+      ) : null}
 
       <SystemView architecture={architecture} repo={repo} />
     </section>

@@ -1,15 +1,13 @@
-
 import {
   Github,
   GitCompareArrows,
   Home,
   Info,
-  LogIn,
   Menu,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 import BrandLogo from "./BrandLogo";
 
 const LINKS = [
@@ -25,7 +23,6 @@ export default function Navbar() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
 
-  const navigate = useNavigate();
   const menuButtonRef = useRef(null);
 
   // Navbar shadow on scroll
@@ -71,11 +68,6 @@ export default function Navbar() {
     };
   }, [menuOpen]);
 
-  const handleLogin = () => {
-    setMenuOpen(false);
-    navigate("/login");
-  };
-
   return (
     <header className="fixed inset-x-0 top-0 z-50 px-3 pt-3 sm:px-4 sm:pt-4">
       {/* Skip navigation */}
@@ -88,11 +80,10 @@ export default function Navbar() {
 
       {/* Main navbar */}
       <div
-        className={`relative mx-auto max-w-[1500px] overflow-hidden rounded-2xl border border-[#263a70] bg-gradient-to-b from-[#101f49] to-[#09152f] transition-shadow duration-300 motion-reduce:transition-none ${
-          scrolled
-            ? "shadow-[0_16px_40px_-12px_rgba(5,15,40,0.65)]"
-            : "shadow-[0_10px_30px_-15px_rgba(5,15,40,0.5)]"
-        }`}
+        className={`relative mx-auto max-w-[1500px] overflow-hidden rounded-2xl border border-[#263a70] bg-gradient-to-b from-[#101f49] to-[#09152f] transition-shadow duration-300 motion-reduce:transition-none ${scrolled
+          ? "shadow-[0_16px_40px_-12px_rgba(5,15,40,0.65)]"
+          : "shadow-[0_10px_30px_-15px_rgba(5,15,40,0.5)]"
+          }`}
       >
         {/* Top highlight */}
         <div
@@ -102,7 +93,6 @@ export default function Navbar() {
 
         {/* Navbar content */}
         <div className="relative flex min-h-[76px] items-center gap-4 px-4 sm:px-6 lg:px-8">
-
           {/* Brand */}
           <NavLink
             to="/"
@@ -132,10 +122,9 @@ export default function Navbar() {
                 to={to}
                 end={to === "/"}
                 className={({ isActive }) =>
-                  `group/navlink flex h-11 items-center gap-2.5 rounded-xl px-4 text-sm font-semibold transition-all duration-200 motion-reduce:transition-none ${FOCUS_RING} ${
-                    isActive
-                      ? "bg-[#1b2d60] text-white shadow-sm shadow-blue-950/20"
-                      : "text-slate-400 hover:bg-white/[0.06] hover:text-white"
+                  `group/navlink flex h-11 items-center gap-2.5 rounded-xl px-4 text-sm font-semibold transition-all duration-200 motion-reduce:transition-none ${FOCUS_RING} ${isActive
+                    ? "bg-[#1b2d60] text-white shadow-sm shadow-blue-950/20"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-white"
                   }`
                 }
               >
@@ -145,13 +134,11 @@ export default function Navbar() {
                       size={18}
                       strokeWidth={isActive ? 2.3 : 1.8}
                       aria-hidden="true"
-                      className={`transition-all duration-200 group-hover/navlink:scale-110 motion-reduce:transition-none ${
-                        isActive
-                          ? "text-blue-400"
-                          : "text-slate-400 group-hover/navlink:text-blue-300"
-                      }`}
+                      className={`transition-all duration-200 group-hover/navlink:scale-110 motion-reduce:transition-none ${isActive
+                        ? "text-blue-400"
+                        : "text-slate-400 group-hover/navlink:text-blue-300"
+                        }`}
                     />
-
                     <span>{label}</span>
                   </>
                 )}
@@ -161,7 +148,6 @@ export default function Navbar() {
 
           {/* Right actions */}
           <div className="ml-auto flex shrink-0 items-center gap-2">
-
             {/* GitHub */}
             <a
               href="https://github.com"
@@ -172,16 +158,6 @@ export default function Navbar() {
             >
               <Github size={19} />
             </a>
-
-            {/* Login */}
-            <button
-              type="button"
-              onClick={handleLogin}
-              className={`hidden h-11 items-center gap-2 rounded-xl border border-blue-400/25 bg-blue-500/10 px-4 text-sm font-semibold text-blue-100 transition-all duration-200 hover:border-blue-400/50 hover:bg-blue-500/20 hover:text-white active:scale-95 motion-reduce:transition-none md:flex ${FOCUS_RING}`}
-            >
-              <LogIn size={17} />
-              Login
-            </button>
 
             {/* Mobile menu button */}
             <button
@@ -202,14 +178,12 @@ export default function Navbar() {
         <div
           id="mobile-menu"
           aria-hidden={!menuOpen}
-          className={`border-t border-white/10 transition-[max-height,opacity] duration-300 ease-out motion-reduce:transition-none md:hidden ${
-            menuOpen
-              ? "max-h-[calc(100dvh-5.5rem)] overflow-x-hidden overflow-y-auto opacity-100 sm:max-h-[calc(100dvh-5.75rem)]"
-              : "pointer-events-none max-h-0 overflow-hidden border-t-transparent opacity-0"
-          }`}
+          className={`border-t border-white/10 transition-[max-height,opacity] duration-300 ease-out motion-reduce:transition-none md:hidden ${menuOpen
+            ? "max-h-[calc(100dvh-5.5rem)] overflow-x-hidden overflow-y-auto opacity-100 sm:max-h-[calc(100dvh-5.75rem)]"
+            : "pointer-events-none max-h-0 overflow-hidden border-t-transparent opacity-0"
+            }`}
         >
           <div className="space-y-5 px-4 py-5 sm:px-6">
-
             {/* Mobile links */}
             <nav
               className="flex flex-col gap-1"
@@ -223,10 +197,9 @@ export default function Navbar() {
                   onClick={() => setMenuOpen(false)}
                   tabIndex={menuOpen ? 0 : -1}
                   className={({ isActive }) =>
-                    `group/mobile flex items-center gap-3 rounded-xl px-4 py-3.5 text-sm font-semibold transition-all duration-200 ${
-                      isActive
-                        ? "bg-[#1b2d60] text-white"
-                        : "text-slate-400 hover:bg-white/[0.05] hover:text-white"
+                    `group/mobile flex items-center gap-3 rounded-xl px-4 py-3.5 text-sm font-semibold transition-all duration-200 ${isActive
+                      ? "bg-[#1b2d60] text-white"
+                      : "text-slate-400 hover:bg-white/[0.05] hover:text-white"
                     } ${FOCUS_RING}`
                   }
                 >
@@ -235,11 +208,10 @@ export default function Navbar() {
                       <Icon
                         size={18}
                         aria-hidden="true"
-                        className={`transition-colors duration-200 ${
-                          isActive
-                            ? "text-blue-400"
-                            : "text-slate-400 group-hover/mobile:text-blue-300"
-                        }`}
+                        className={`transition-colors duration-200 ${isActive
+                          ? "text-blue-400"
+                          : "text-slate-400 group-hover/mobile:text-blue-300"
+                          }`}
                       />
 
                       <span>{label}</span>
@@ -256,28 +228,18 @@ export default function Navbar() {
               ))}
             </nav>
 
-            {/* Mobile actions */}
-            <div className="flex gap-2 border-t border-white/10 pt-4">
+            {/* Mobile GitHub action */}
+            <div className="border-t border-white/10 pt-4">
               <a
                 href="https://github.com"
                 target="_blank"
                 rel="noopener noreferrer"
                 tabIndex={menuOpen ? 0 : -1}
-                className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-blue-200 transition-colors duration-200 hover:border-blue-400/40 hover:bg-blue-500/10 hover:text-white ${FOCUS_RING}`}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-semibold text-blue-200 transition-colors duration-200 hover:border-blue-400/40 hover:bg-blue-500/10 hover:text-white ${FOCUS_RING}`}
               >
                 <Github size={17} />
                 GitHub
               </a>
-
-              <button
-                type="button"
-                tabIndex={menuOpen ? 0 : -1}
-                onClick={handleLogin}
-                className={`flex min-w-0 flex-1 items-center justify-center gap-2 rounded-xl border border-blue-400/25 bg-blue-500/10 px-4 py-3 text-sm font-semibold text-blue-100 transition-colors duration-200 hover:border-blue-400/50 hover:bg-blue-500/20 hover:text-white ${FOCUS_RING}`}
-              >
-                <LogIn size={17} />
-                Login
-              </button>
             </div>
           </div>
         </div>
