@@ -85,3 +85,16 @@ export function fetchRepositoryActivity(owner, repo, { branch = "", contributor 
 export function fetchRepositoryContents(owner, repo, path = "", branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${queryString({ path, branch })}`, options); }
 export function fetchRepositoryArchitecture(owner, repo, branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/architecture${queryString({ branch })}`, options); }
 export function fetchComponentPreview(owner, repo, { path, branch = "", exportName = "", component = "", mode = "" } = {}, options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/preview${queryString({ path, branch, export: exportName, component, mode })}`, options); }
+export async function fetchReadmeSummary(owner, repo, { branch = "", commitSha = "", content = "" } = {}, options) {
+  const response = await fetch(`${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme-summary`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ branch, commitSha, content }),
+    ...options,
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(payload?.message || "Failed to generate README summary");
+  }
+  return payload;
+}

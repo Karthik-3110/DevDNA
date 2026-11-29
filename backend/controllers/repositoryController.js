@@ -1,5 +1,7 @@
 const {
   encodePath,
+  getCachedDerived,
+  cacheDerived,
   getGitHubErrorPayload,
   githubRequest,
   githubStreamRequest,
@@ -11,6 +13,7 @@ const { isDatabaseConnected } = require("../config/db");
 const { scheduleProfileRefresh } = require("./userController");
 const { queueSnapshot, getSnapshotStatus } = require("../services/repositorySnapshotService");
 const { Readable } = require("stream");
+const { GoogleGenAI } = require("@google/genai");
 const { scanRepository } = require("../utils/architecture/repositoryScanner");
 const { buildPreview } = require("../utils/preview/previewBundler");
 
@@ -645,6 +648,124 @@ async function downloadRepositoryArchive(request, response) {
   }
 }
 
+async function summarizeReadmeRepository(request, response) {
+  try {
+    const { owner, repo } = getRepositoryParams(request);
+    const branch = getSafeRef(request.body.branch || request.query.branch || "HEAD");
+    const commitSha = String(request.body.commitSha || request.query.commitSha || "").trim();
+    let content = String(request.body.content || "").trim();
+
+    if (!content) {
+      try {
+        const readmeData = await githubRequest(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`,
+          branch ? { ref: branch } : {}
+        );
+        if (readmeData?.content && readmeData?.encoding === "base64") {
+          content = Buffer.from(readmeData.content, "base64").toString("utf8");
+        }
+      } catch (err) {
+        // Continue if fetch fails
+      }
+    }
+
+    if (!content) {
+      return response.status(400).json({
+        ok: false,
+        message: "No README content available to summarize.",
+      });
+    }
+
+    const cacheKey = `readme-summary:${owner.toLowerCase()}:${repo.toLowerCase()}:${branch.toLowerCase() || "default"}:${commitSha.toLowerCase() || "head"}`;
+    const cached = await getCachedDerived(cacheKey);
+    if (cached?.summary) {
+      return response.json({
+        ok: true,
+        summary: cached.summary,
+        cached: true,
+      });
+    }
+
+    const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
+    const isRealKey = apiKey && !/your_gemini_api_key|placeholder|demo_key/i.test(apiKey);
+
+    if (!isRealKey) {
+      return response.status(503).json({
+        ok: false,
+        message: "Google Gemini API key is not configured on the server. Please set GEMINI_API_KEY in backend/.env.",
+      });
+    }
+
+    const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
+    const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+
+    const systemInstruction =
+      "You are an expert software developer and technical writer. Provide a clear, structured, and insightful summary of the provided GitHub repository README. Format your output with concise markdown bullet points and clear headings covering:\n\n### Overview\nA 1-2 sentence description of what the project is and why it exists.\n\n### Key Features\n3-5 bullet points highlighting the most important capabilities.\n\n### Tech Stack & Architecture\nKey technologies, libraries, and design patterns used.\n\n### Getting Started\nQuick-start instructions for running or using the project.\n\nKeep it concise, high-value, and easy to read. Base your summary solely on the provided README content. Do not include conversational intro or outro filler.";
+
+    const result = await ai.models.generateContent({
+      model,
+      contents: `Repository: ${owner}/${repo}\n\nREADME Content:\n${content.slice(0, 12000)}`,
+      config: {
+        systemInstruction,
+        maxOutputTokens: 650,
+        temperature: 0.2,
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+    });
+
+    const summary = String(result?.text || "").trim();
+
+    if (!summary) {
+      return response.status(502).json({
+        ok: false,
+        message: "Google Gemini returned an empty summary. Please try again.",
+      });
+    }
+
+    await cacheDerived(
+      cacheKey,
+      { summary, generatedAt: new Date().toISOString() },
+      {
+        resourceType: "readme-summary",
+        owner,
+        repository: repo,
+        branch,
+        sha: commitSha,
+      }
+    );
+
+    return response.json({
+      ok: true,
+      summary,
+      cached: false,
+    });
+  } catch (error) {
+    const isNetwork =
+      error.cause?.code === "ENOTFOUND" ||
+      error.message?.includes("fetch failed") ||
+      error.message?.includes("Connection error");
+    const isQuota = error.status === 429 || /quota|rate limit/i.test(error.message);
+    const isAuth =
+      error.status === 401 ||
+      error.status === 403 ||
+      /api[ _-]?key|unauthorized|permission/i.test(error.message);
+
+    let userMessage = error.message || "Failed to generate README summary using Google Gemini.";
+    if (isNetwork) {
+      userMessage = "Unable to connect to Google Gemini API. Please check your network connection.";
+    } else if (isQuota) {
+      userMessage = "Google Gemini API rate limit or quota exceeded. Please try again shortly.";
+    } else if (isAuth) {
+      userMessage = "Invalid or unauthorized GEMINI_API_KEY. Please verify your API key in backend/.env.";
+    }
+
+    return response.status(error.status || 500).json({
+      ok: false,
+      message: userMessage,
+    });
+  }
+}
+
 module.exports = {
   getUserRepositories,
   getRepository,
@@ -653,6 +774,7 @@ module.exports = {
   getRepositoryContents,
   getRepositoryArchitecture,
   getRepositoryPreview,
+  summarizeReadmeRepository,
   downloadRepositoryFile,
   downloadRepositoryFolder,
   downloadRepositoryArchive,

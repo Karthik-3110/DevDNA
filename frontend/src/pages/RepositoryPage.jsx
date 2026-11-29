@@ -25,6 +25,7 @@ import { Link, useParams } from "react-router-dom";
 import CodeViewer from "../components/CodeViewer";
 import LivePreview, { getPreviewEligibility } from "../components/LivePreview";
 import ArchitecturePanel from "../components/ArchitecturePanel";
+import AnalysisPanel from "../components/AnalysisPanel";
 import FileTree from "../components/FileTree";
 import ReadmeViewer from "../components/ReadmeViewer";
 import SiteLayout from "../components/SiteLayout";
@@ -633,6 +634,9 @@ export default function RepositoryPage() {
 
           {activeTab === "overview" && (
             <Overview
+              owner={owner}
+              repo={repo}
+              branch={branch}
               repository={repository}
               readme={readme}
               loading={readmeLoading}
@@ -692,7 +696,18 @@ export default function RepositoryPage() {
 
           {activeTab === "analysis" && (
             <AnalysisPanel
+              owner={owner}
+              repo={repo}
+              branch={branch}
+              branches={branches}
               repository={repository}
+              readme={readme}
+              directoryEntries={directoryEntries}
+              onViewArchitecture={() => setActiveTab("architecture")}
+              onViewCode={(path) => {
+                setActiveTab("code");
+                if (path) handleSelectFile(path);
+              }}
             />
           )}
         </div>
@@ -740,6 +755,9 @@ function RepositoryStat({
    ========================================================= */
 
 function Overview({
+  owner,
+  repo,
+  branch,
   repository,
   readme,
   loading,
@@ -799,6 +817,10 @@ function Overview({
           result={readme}
           loading={loading}
           error={error}
+          owner={owner}
+          repo={repo}
+          branch={branch}
+          commitSha={repository?.commitSha || repository?.default_branch || branch}
         />
       </section>
     </div>
@@ -1239,58 +1261,4 @@ function CommitRow({ commit, open, onToggle }) {
   return <article className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="break-words font-semibold text-slate-900">{commit.message}</p><div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">{commit.author.avatarUrl ? <img src={commit.author.avatarUrl} alt="" className="h-5 w-5 rounded-full" /> : null}<span>{commit.author.name}</span><span>{formatDateTime(commit.date)}</span><code className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-700">{commit.shortSha}</code></div></div><button type="button" onClick={onToggle} aria-expanded={open} className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:border-blue-200 hover:text-blue-700">{open ? <>Hide details <ChevronUp size={15} /></> : <>View changes <ChevronDown size={15} /></>}</button></div><div className="mt-3 flex flex-wrap gap-3 text-xs font-semibold"><span className="text-slate-600">{commit.changedFiles} file{commit.changedFiles === 1 ? "" : "s"} changed</span><span className="inline-flex items-center gap-1 text-emerald-700"><Plus size={13} />{commit.additions}</span><span className="inline-flex items-center gap-1 text-rose-700"><Minus size={13} />{commit.deletions}</span></div>{open ? <div className="mt-4 border-t border-slate-200 pt-4"><div className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">{commit.files.length ? commit.files.map((file) => <div key={file.filename} className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-xs last:border-0"><code className="min-w-0 break-all text-slate-700">{file.filename}</code><span className="shrink-0 text-slate-500">+{file.additions} −{file.deletions}</span></div>) : <p className="px-3 py-3 text-sm text-slate-500">No changed file details are available from GitHub.</p>}</div>{commit.htmlUrl ? <a href={commit.htmlUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 hover:text-blue-900">View commit on GitHub <ExternalLink size={14} /></a> : null}</div> : null}</article>;
 }
 
-/* =========================================================
-   ANALYSIS PANEL
-   ========================================================= */
 
-function AnalysisPanel({ repository }) {
-  return (
-    <div className="mt-6 rounded-[24px] border border-slate-200 bg-white p-6 shadow-sm transition-all duration-300 hover:border-blue-200 hover:shadow-[0_12px_35px_rgba(37,99,235,0.07)]">
-
-      <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">
-        Repository analysis
-      </p>
-
-      <h2 className="mt-2 text-2xl font-extrabold text-slate-950">
-        Published repository signals
-      </h2>
-
-      <div className="mt-5 rounded-2xl border border-slate-100 bg-[#F8FAFC] p-5">
-        <p className="text-xs font-bold uppercase tracking-[0.13em] text-slate-400">
-          Primary language
-        </p>
-
-        <p className="mt-1 text-lg font-extrabold text-slate-950">
-          {repository.language ||
-            "Not reported"}
-        </p>
-      </div>
-
-      {repository.topics?.length ? (
-        <div className="mt-5">
-          <p className="text-xs font-bold uppercase tracking-[0.13em] text-slate-400">
-            Topics
-          </p>
-
-          <div className="mt-3 flex flex-wrap gap-2">
-            {repository.topics.map(
-              (topic) => (
-                <span
-                  key={topic}
-                  className="rounded-full border border-blue-100 bg-blue-50 px-3 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:bg-blue-100 hover:shadow-sm"
-                >
-                  #{topic}
-                </span>
-              )
-            )}
-          </div>
-        </div>
-      ) : (
-        <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm leading-6 text-slate-500">
-          No reliable technology topics are
-          published for this repository.
-        </p>
-      )}
-    </div>
-  );
-}

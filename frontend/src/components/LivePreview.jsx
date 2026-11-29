@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Loader2,
   Maximize2,
+  Minimize2,
   RefreshCw,
 } from "lucide-react";
 
@@ -116,6 +117,7 @@ export default function LivePreview({
   const [refreshKey, setRefreshKey] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
 
+  const containerRef = useRef(null);
   const frameRef = useRef(null);
   const valuesRef = useRef({});
 
@@ -414,9 +416,70 @@ export default function LivePreview({
     setRefreshKey((key) => key + 1);
   };
 
-  const handleFullscreen = () => {
-    setFullscreen((current) => !current);
+  const enterFullscreen = useCallback(async () => {
+    setFullscreen(true);
+    try {
+      const el = containerRef.current;
+      if (el?.requestFullscreen) {
+        await el.requestFullscreen();
+      } else if (el?.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+      }
+    } catch {
+      // Graceful fallback to CSS fullscreen
+    }
+  }, []);
+
+  const exitFullscreen = useCallback(async () => {
+    setFullscreen(false);
+    try {
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (document.webkitExitFullscreen) {
+          await document.webkitExitFullscreen();
+        }
+      }
+    } catch {
+      // Graceful fallback
+    }
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    if (fullscreen) {
+      exitFullscreen();
+    } else {
+      enterFullscreen();
+    }
   };
+
+  // Synchronize Escape key and browser fullscreen changes
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape" && fullscreen) {
+        exitFullscreen();
+      }
+    };
+
+    const handleFullscreenChange = () => {
+      const isDocFullscreen = Boolean(
+        document.fullscreenElement || document.webkitFullscreenElement
+      );
+      if (!isDocFullscreen && fullscreen) {
+        setFullscreen(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    document.addEventListener("webkitfullscreenchange", handleFullscreenChange);
+
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+      document.removeEventListener("webkitfullscreenchange", handleFullscreenChange);
+    };
+  }, [fullscreen, exitFullscreen]);
 
   const embedded = fillHeight && !fullscreen;
   const rootClass = fullscreen
@@ -430,7 +493,24 @@ export default function LivePreview({
     : "mx-auto w-full";
 
   return (
-    <div className={rootClass}>
+    <div ref={containerRef} className={rootClass}>
+      {/* Always-visible Exit Fullscreen button when in fullscreen */}
+      {fullscreen && (
+        <button
+          type="button"
+          onClick={exitFullscreen}
+          className="fixed top-4 right-4 z-[120] inline-flex items-center gap-2 rounded-xl border border-slate-700/60 bg-slate-900/90 px-4 py-2.5 text-xs font-bold text-white shadow-xl backdrop-blur-md transition-all duration-200 hover:scale-105 hover:bg-slate-900 hover:shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          title="Exit Fullscreen (Esc)"
+          aria-label="Exit Fullscreen"
+        >
+          <Minimize2 size={15} />
+          <span>Exit Fullscreen</span>
+          <kbd className="hidden rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 sm:inline-block">
+            Esc
+          </kbd>
+        </button>
+      )}
+
       <div className={contentClass}>
         {/* Preview toolbar */}
         <div className={`flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm sm:px-5 sm:py-4 ${embedded || fullscreen ? "mb-3" : "mb-4"}`}>
@@ -458,8 +538,8 @@ export default function LivePreview({
             />
 
             <ToolbarButton
-              onClick={handleFullscreen}
-              icon={Maximize2}
+              onClick={handleToggleFullscreen}
+              icon={fullscreen ? Minimize2 : Maximize2}
               label={fullscreen ? "Exit fullscreen" : "Fullscreen"}
             />
 

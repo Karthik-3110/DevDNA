@@ -15,6 +15,7 @@ const repositoryChunkSchema = new mongoose.Schema({
   content: { type: String, required: true },
   contentHash: { type: String, required: true },
   embedding: { type: [Number], default: undefined },
+  embeddingModel: { type: String, default: "" },
   metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
   indexedAt: { type: Date, default: Date.now },
 }, { timestamps: true });

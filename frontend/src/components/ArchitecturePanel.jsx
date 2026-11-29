@@ -1,5 +1,6 @@
 import "@xyflow/react/dist/style.css";
 import { Background, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
+import { jsPDF } from "jspdf";
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, CircleDot, Crosshair, Database, Download, FileCode2,
   GitBranch, Globe2, LayoutDashboard, Layers, Maximize2, Minus, Network, Play, Plus, RefreshCw,
@@ -89,21 +90,139 @@ function FlowNode({ data }) {
 }
 const nodeTypes = { flow: FlowNode };
 
-/* --------------------------- SVG / exports --------------------------- */
-function graphSvg(nodes, edges) {
-  const width = Math.max(850, ...nodes.map((n) => n.position.x + 260));
-  const minX = Math.min(0, ...nodes.map((n) => n.position.x));
-  const height = Math.max(480, ...nodes.map((n) => n.position.y + 120));
-  const shift = minX < 0 ? -minX + 40 : 0;
+/* --------------------------- PDF / exports --------------------------- */
+function exportGraphPdf(filename, nodes, edges, title = "Architecture Graph") {
+  if (!nodes || !nodes.length) return Promise.resolve();
+
+  const nodeXs = nodes.map((n) => n.position.x);
+  const nodeYs = nodes.map((n) => n.position.y);
+  const minX = Math.min(...nodeXs);
+  const maxX = Math.max(...nodeXs) + 210;
+  const minY = Math.min(...nodeYs);
+  const maxY = Math.max(...nodeYs) + 90;
+
+  const padX = 50;
+  const headerHeight = 70;
+  const padY = 40;
+  const graphWidth = Math.max(900, maxX - minX + padX * 2);
+  const graphHeight = Math.max(500, maxY - minY + padY * 2 + headerHeight);
+
+  const shiftX = -minX + padX;
+  const shiftY = -minY + padY + headerHeight;
+
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  const esc = (v) => String(v || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const paths = edges.map((e) => {
-    const s = byId.get(e.source); const t = byId.get(e.target);
-    return s && t ? `<path d="M ${s.position.x + shift + 94} ${s.position.y + 60} L ${t.position.x + shift + 94} ${t.position.y}" stroke="#94a3b8" fill="none" stroke-width="1.5" marker-end="url(#a)"/>` : "";
-  }).join("");
-  const cards = nodes.map((n) => `<g><rect x="${n.position.x + shift}" y="${n.position.y}" width="188" height="60" rx="12" fill="#fff" stroke="${COLORS[n.data.nodeType || n.data.type] || COLORS.file}"/><text x="${n.position.x + shift + 12}" y="${n.position.y + 26}" font-family="Arial" font-weight="700" font-size="12" fill="#1e293b">${esc(n.data.label)}</text><text x="${n.position.x + shift + 12}" y="${n.position.y + 44}" font-family="Arial" font-size="10" fill="#64748b">${esc(n.data.sub || n.data.role || "")}</text></g>`).join("");
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width + shift}" height="${height}" viewBox="0 0 ${width + shift} ${height}"><defs><marker id="a" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#94a3b8"/></marker></defs><rect width="100%" height="100%" fill="#f8fafc"/>${paths}${cards}</svg>`;
+  const esc = (v) =>
+    String(v || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+
+  const paths = edges
+    .map((e) => {
+      const s = byId.get(e.source);
+      const t = byId.get(e.target);
+      if (!s || !t) return "";
+      const x1 = s.position.x + shiftX + 94;
+      const y1 = s.position.y + shiftY + 60;
+      const x2 = t.position.x + shiftX + 94;
+      const y2 = t.position.y + shiftY;
+      const midX = (x1 + x2) / 2;
+      const midY = (y1 + y2) / 2;
+      const labelText = e.label || e.data?.label || "";
+      const labelSvg = labelText
+        ? `<rect x="${midX - 35}" y="${midY - 9}" width="70" height="18" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.75"/>
+           <text x="${midX}" y="${midY + 3.5}" font-family="Arial, sans-serif" font-size="9" font-weight="600" fill="#475569" text-anchor="middle">${esc(labelText)}</text>`
+        : "";
+      return `<g>
+        <path d="M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}" stroke="#94a3b8" fill="none" stroke-width="1.8" marker-end="url(#arrow)"/>
+        ${labelSvg}
+      </g>`;
+    })
+    .join("");
+
+  const cards = nodes
+    .map((n) => {
+      const x = n.position.x + shiftX;
+      const y = n.position.y + shiftY;
+      const type = n.data?.nodeType || n.data?.type || "file";
+      const color = COLORS[type] || COLORS.file || "#2563eb";
+      const label = esc(n.data?.label || n.id);
+      const sub = esc(n.data?.sub || n.data?.role || type);
+      const badge = n.data?.badge ? esc(n.data.badge) : "";
+      const badgeSvg = badge
+        ? `<rect x="${x + 130}" y="${y + 10}" width="46" height="16" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+           <text x="${x + 153}" y="${y + 21.5}" font-family="Arial, sans-serif" font-size="8.5" font-weight="bold" fill="#1d4ed8" text-anchor="middle">${badge}</text>`
+        : "";
+
+      return `<g>
+        <rect x="${x}" y="${y}" width="188" height="62" rx="12" fill="#ffffff" stroke="${color}" stroke-width="1.75"/>
+        <rect x="${x}" y="${y}" width="5" height="62" rx="2.5" fill="${color}"/>
+        <text x="${x + 14}" y="${y + 25}" font-family="Arial, sans-serif" font-weight="bold" font-size="11.5" fill="#0f172a">${label}</text>
+        <text x="${x + 14}" y="${y + 43}" font-family="Arial, sans-serif" font-size="9.5" fill="#64748b">${sub}</text>
+        ${badgeSvg}
+      </g>`;
+    })
+    .join("");
+
+  const headerSvg = `
+    <rect x="0" y="0" width="${graphWidth}" height="${headerHeight - 12}" fill="#0f172a"/>
+    <text x="32" y="30" font-family="Arial, sans-serif" font-weight="bold" font-size="15" fill="#ffffff">${esc(title)}</text>
+    <text x="32" y="47" font-family="Arial, sans-serif" font-size="10" fill="#94a3b8">Generated by DevDNA · ${nodes.length} components · ${edges.length} connections · ${new Date().toLocaleDateString()}</text>
+  `;
+
+  const fullSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${graphWidth}" height="${graphHeight}" viewBox="0 0 ${graphWidth} ${graphHeight}">
+    <defs>
+      <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+        <path d="M0,0 L0,6 L8,3 z" fill="#94a3b8"/>
+      </marker>
+    </defs>
+    <rect width="100%" height="100%" fill="#f8fafc"/>
+    ${headerSvg}
+    ${paths}
+    ${cards}
+  </svg>`;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const svgBlob = new Blob([fullSvg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(svgBlob);
+
+    img.onload = () => {
+      try {
+        const scale = 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = graphWidth * scale;
+        canvas.height = graphHeight * scale;
+        const ctx = canvas.getContext("2d");
+        ctx.scale(scale, scale);
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+
+        const imgData = canvas.toDataURL("image/png");
+        const pdf = new jsPDF({
+          orientation: graphWidth >= graphHeight ? "landscape" : "portrait",
+          unit: "pt",
+          format: [graphWidth, graphHeight],
+        });
+
+        pdf.addImage(imgData, "PNG", 0, 0, graphWidth, graphHeight);
+        pdf.save(filename);
+        resolve();
+      } catch {
+        URL.revokeObjectURL(url);
+        // Fallback: direct blob download if canvas fails
+        download(filename.replace(/\.pdf$/, ".svg"), fullSvg, "image/svg+xml");
+        resolve();
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      download(filename.replace(/\.pdf$/, ".svg"), fullSvg, "image/svg+xml");
+      resolve();
+    };
+
+    img.src = url;
+  });
 }
+
 function download(name, body, type) {
   const url = URL.createObjectURL(new Blob([body], { type }));
   const link = document.createElement("a");
@@ -347,7 +466,7 @@ function SystemView({ architecture, repo }) {
         </div>
         <span className="flex gap-1">
           <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2 })} icon={Maximize2} />
-          <SmallButton label="SVG" onClick={() => download(`${repo}-system.svg`, graphSvg(graphNodes, graphEdges), "image/svg+xml")} icon={Download} />
+          <SmallButton label="PDF" onClick={() => exportGraphPdf(`${repo}-system.pdf`, graphNodes, graphEdges, `${repo} — System Architecture`)} icon={Download} />
         </span>
       </div>
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_320px]">
@@ -593,7 +712,7 @@ function DependencyView({ architecture, repo, seed, onOpenInCode, onBackToSystem
               <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2 })} icon={Maximize2} />
               <SmallButton label="+" onClick={() => instance?.zoomIn()} icon={Plus} />
               <SmallButton label="−" onClick={() => instance?.zoomOut()} icon={Minus} />
-              <SmallButton label="SVG" onClick={() => download(`${repo}-dependencies.svg`, graphSvg(graphNodes, graphEdges), "image/svg+xml")} icon={Download} />
+              <SmallButton label="PDF" onClick={() => exportGraphPdf(`${repo}-dependencies.pdf`, graphNodes, graphEdges, `${repo} — Dependency Graph`)} icon={Download} />
               <SmallButton label="JSON" onClick={() => download(`${repo}-dependencies.json`, JSON.stringify(dv, null, 2), "application/json")} icon={Download} />
             </span>
           </div>

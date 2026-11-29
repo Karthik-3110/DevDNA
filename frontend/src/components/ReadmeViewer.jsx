@@ -1,6 +1,19 @@
 
-import { BookOpen, ExternalLink, FileText, Github } from "lucide-react";
-import { useMemo } from "react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  Github,
+  Loader2,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { fetchReadmeSummary } from "../lib/githubApi";
 import { EmptyState, Skeleton } from "./UIStates";
 
 function resolveMarkdownUrl(value, baseUrl, raw = false) {
@@ -390,7 +403,78 @@ export default function ReadmeViewer({
   result,
   loading,
   error,
+  owner = "",
+  repo = "",
+  branch = "",
+  commitSha = "",
 }) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summary, setSummary] = useState("");
+  const [summaryError, setSummaryError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const cacheRef = useRef(new Map());
+
+  const cacheKey = `${owner}/${repo}@${commitSha || branch || "default"}`;
+
+  const handleOpenSummary = useCallback(async () => {
+    setModalOpen(true);
+    setCopied(false);
+
+    if (cacheRef.current.has(cacheKey)) {
+      setSummary(cacheRef.current.get(cacheKey));
+      setSummaryError("");
+      setSummaryLoading(false);
+      return;
+    }
+
+    if (!result?.content) {
+      setSummaryError("No README content available to summarize.");
+      return;
+    }
+
+    setSummaryLoading(true);
+    setSummaryError("");
+    setSummary("");
+
+    try {
+      const payload = await fetchReadmeSummary(owner, repo, {
+        branch,
+        commitSha,
+        content: result.content,
+      });
+
+      if (payload?.summary) {
+        cacheRef.current.set(cacheKey, payload.summary);
+        setSummary(payload.summary);
+      } else {
+        throw new Error("No summary could be generated for this README.");
+      }
+    } catch (err) {
+      setSummaryError(err.message || "Failed to generate AI summary.");
+    } finally {
+      setSummaryLoading(false);
+    }
+  }, [owner, repo, branch, commitSha, cacheKey, result?.content]);
+
+  const handleCopy = () => {
+    if (!summary) return;
+    navigator.clipboard?.writeText(summary);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  // Close modal on Escape
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "Escape" && modalOpen) {
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modalOpen]);
+
   if (loading) {
     return (
       <div className="overflow-hidden rounded-[24px] border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
@@ -431,59 +515,184 @@ export default function ReadmeViewer({
   }
 
   return (
-    <article className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-[0_12px_40px_rgba(15,23,42,0.045)] transition-shadow duration-300 hover:shadow-[0_16px_45px_rgba(15,23,42,0.07)]">
+    <>
+      <article className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-[0_12px_40px_rgba(15,23,42,0.045)] transition-shadow duration-300 hover:shadow-[0_16px_45px_rgba(15,23,42,0.07)]">
+        {/* README Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-slate-50/90 to-white px-5 py-5 sm:px-8">
+          <div className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-blue-100 bg-blue-50 text-blue-700 shadow-sm">
+              <BookOpen size={20} />
+            </div>
 
-      {/* README Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-slate-50/90 to-white px-5 py-5 sm:px-8">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-blue-100 bg-blue-50 text-blue-700 shadow-sm">
-            <BookOpen size={20} />
+            <div>
+              <h2 className="text-base font-bold tracking-tight text-slate-950">
+                README
+              </h2>
+
+              <p className="mt-0.5 text-xs text-slate-500">
+                Repository documentation
+              </p>
+            </div>
           </div>
 
-          <div>
-            <h2 className="text-base font-bold tracking-tight text-slate-950">
-              README
-            </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Summarize README button */}
+            <button
+              type="button"
+              onClick={handleOpenSummary}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-blue-500/20 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-blue-500/30 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            >
+              <Sparkles size={15} />
+              Summarize README
+            </button>
 
-            <p className="mt-0.5 text-xs text-slate-500">
-              Repository documentation
-            </p>
+            {result.file?.htmlUrl && (
+              <a
+                href={result.file.htmlUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-sm transition-all hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+              >
+                <Github size={15} />
+                View on GitHub
+                <ExternalLink size={13} />
+              </a>
+            )}
           </div>
         </div>
 
-        {result.file?.htmlUrl && (
-          <a
-            href={result.file.htmlUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-sm transition-all hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+        {/* README Content */}
+        <div className="px-5 py-7 sm:px-8 sm:py-9 lg:px-10">
+          <Markdown
+            content={result.content}
+            baseUrl={result.file?.htmlUrl}
+          />
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-8">
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <FileText size={14} />
+            <span>Repository documentation</span>
+          </div>
+
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            DevDNA Viewer
+          </span>
+        </div>
+      </article>
+
+      {/* AI README Summary Modal */}
+      {modalOpen && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="summary-modal-title"
+          className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm animate-in fade-in duration-150"
+          onClick={() => setModalOpen(false)}
+        >
+          <div
+            className="relative flex max-h-[85vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
           >
-            <Github size={15} />
-            View on GitHub
-            <ExternalLink size={13} />
-          </a>
-        )}
-      </div>
+            {/* Modal Header */}
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 bg-gradient-to-r from-slate-50 to-white px-6 py-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-sm">
+                  <Sparkles size={18} />
+                </div>
+                <div>
+                  <h3 id="summary-modal-title" className="text-sm font-extrabold text-slate-900">
+                    AI README Summary
+                  </h3>
+                  <p className="text-[11px] font-medium text-slate-500">
+                    {owner && repo ? `${owner}/${repo}` : "Repository documentation"}
+                  </p>
+                </div>
+              </div>
 
-      {/* README Content */}
-      <div className="px-5 py-7 sm:px-8 sm:py-9 lg:px-10">
-        <Markdown
-          content={result.content}
-          baseUrl={result.file?.htmlUrl}
-        />
-      </div>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                aria-label="Close summary modal"
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                <X size={18} />
+              </button>
+            </div>
 
-      {/* Footer */}
-      <div className="flex items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-8">
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <FileText size={14} />
-          <span>Repository documentation</span>
-        </div>
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              {summaryLoading && (
+                <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
+                    <Loader2 size={24} className="animate-spin" />
+                  </div>
+                  <p className="text-sm font-bold text-slate-800">Generating AI summary...</p>
+                  <p className="max-w-xs text-xs text-slate-500">
+                    Analyzing README structure, features, architecture, and setup instructions.
+                  </p>
+                </div>
+              )}
 
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          DevDNA Viewer
-        </span>
-      </div>
-    </article>
+              {summaryError && !summaryLoading && (
+                <div className="rounded-xl border border-red-200 bg-red-50/70 p-4">
+                  <div className="flex items-start gap-3">
+                    <AlertTriangle size={18} className="mt-0.5 shrink-0 text-red-600" />
+                    <div className="flex-1">
+                      <p className="text-xs font-bold text-red-900">Unable to generate summary</p>
+                      <p className="mt-1 text-xs text-red-700">{summaryError}</p>
+                      <button
+                        type="button"
+                        onClick={handleOpenSummary}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-red-700"
+                      >
+                        Try again
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {summary && !summaryLoading && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-3.5 text-xs text-blue-800">
+                    <span className="font-bold">AI Summary</span> · Concise summary based on the repository's README documentation.
+                  </div>
+                  <div className="prose prose-slate max-w-none text-xs leading-6 text-slate-700">
+                    <Markdown content={summary} />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex shrink-0 items-center justify-between border-t border-slate-100 bg-slate-50/80 px-6 py-3">
+              {summary && !summaryLoading ? (
+                <button
+                  type="button"
+                  onClick={handleCopy}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:text-blue-700"
+                >
+                  {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                  <span>{copied ? "Copied to clipboard" : "Copy summary"}</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+    </>
   );
 }
