@@ -11,11 +11,23 @@ const {
   downloadRepositoryFolder,
   downloadRepositoryArchive,
 } = require("../controllers/repositoryController");
-const { getChatStatus, postChat, getChatConversation } = require("../controllers/chatController");
+const {
+  deleteChatConversation,
+  getChatConversation,
+  getChatStatus,
+  listChatConversations,
+  postChat,
+  postChatStream,
+  renameChatConversation,
+} = require("../controllers/chatController");
 
 const router = express.Router();
 
 router.get("/:owner/:repo/chat/status", getChatStatus);
+router.get("/:owner/:repo/chat/conversations", listChatConversations);
+router.patch("/:owner/:repo/chat/conversations/:conversationId", renameChatConversation);
+router.delete("/:owner/:repo/chat/conversations/:conversationId", deleteChatConversation);
+router.post("/:owner/:repo/chat/stream", postChatStream);
 router.post("/:owner/:repo/chat", postChat);
 router.get("/chat/:conversationId", getChatConversation);
 router.get("/:owner/:repo", getRepository);

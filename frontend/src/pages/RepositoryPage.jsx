@@ -13,6 +13,7 @@ import {
   FolderOpen,
   GitBranch,
   GitFork,
+  MessageSquare,
   Network,
   Plus,
   Minus,
@@ -26,6 +27,7 @@ import CodeViewer from "../components/CodeViewer";
 import LivePreview, { getPreviewEligibility } from "../components/LivePreview";
 import ArchitecturePanel from "../components/ArchitecturePanel";
 import AnalysisPanel from "../components/AnalysisPanel";
+import ChatPanel from "../components/ChatPanel";
 import FileTree from "../components/FileTree";
 import ReadmeViewer from "../components/ReadmeViewer";
 import SiteLayout from "../components/SiteLayout";
@@ -65,6 +67,11 @@ const tabs = [
     id: "analysis",
     label: "Analysis",
     icon: BarChart3,
+  },
+  {
+    id: "chat",
+    label: "Chat",
+    icon: MessageSquare,
   },
 ];
 
@@ -707,6 +714,18 @@ export default function RepositoryPage() {
               onViewCode={(path) => {
                 setActiveTab("code");
                 if (path) handleSelectFile(path);
+              }}
+            />
+          )}
+
+          {activeTab === "chat" && (
+            <ChatPanel
+              owner={owner}
+              repo={repo}
+              branch={branch}
+              onViewCode={(path) => {
+                setActiveTab("code");
+                if (path) selectFile(path);
               }}
             />
           )}

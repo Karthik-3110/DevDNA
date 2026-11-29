@@ -98,3 +98,121 @@ export async function fetchReadmeSummary(owner, repo, { branch = "", commitSha =
   }
   return payload;
 }
+
+export async function fetchChatStatus(owner, repo, branch, { retry = false } = {}) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/status${queryString({ branch, retry: retry ? "1" : "" })}`
+  );
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || "Failed to read repository index status");
+  return payload;
+}
+
+export async function fetchChatConversations(owner, repo, branch) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations${queryString({ branch })}`
+  );
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || "Failed to load conversations");
+  return Array.isArray(payload?.conversations) ? payload.conversations : [];
+}
+
+export async function fetchChatConversation(owner, repo, conversationId) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/repos/chat/${encodeURIComponent(conversationId)}${queryString({ owner, repo })}`
+  );
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || "Failed to load conversation");
+  return payload;
+}
+
+export async function renameChatConversation(owner, repo, branch, conversationId, title) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ branch, title }),
+    }
+  );
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || "Failed to rename conversation");
+  return payload;
+}
+
+export async function deleteChatConversation(owner, repo, branch, conversationId) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}${queryString({ branch })}`,
+    { method: "DELETE" }
+  );
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(payload?.message || "Failed to delete conversation");
+  return payload;
+}
+
+export async function streamChatMessage(
+  owner,
+  repo,
+  { branch, question, conversationId = "", sessionId = "", context = {} },
+  { onToken, onStatus, onDone, signal } = {}
+) {
+  const response = await fetch(
+    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/stream`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ branch, question, conversationId, sessionId, context }),
+      signal,
+    }
+  );
+
+  if (response.status === 202) {
+    const payload = await response.json().catch(() => null);
+    return { indexing: true, status: payload?.status || "indexing", message: payload?.message || "Repository source is indexing." };
+  }
+
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.message || "Unable to answer repository question");
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Streaming is not supported in this browser.");
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalMeta = null;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() || "";
+
+    for (const frame of frames) {
+      const lines = frame.split("\n");
+      let event = "message";
+      let dataStr = "";
+      for (const line of lines) {
+        if (line.startsWith("event:")) event = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+      }
+      if (!dataStr) continue;
+      const parsed = JSON.parse(dataStr);
+      if (event === "token" && parsed.token) {
+        onToken?.(parsed.token);
+      } else if (event === "status") {
+        onStatus?.(parsed);
+      } else if (event === "error") {
+        throw new Error(parsed.message || "Unable to generate response.");
+      } else if (event === "done") {
+        finalMeta = parsed;
+        onDone?.(parsed);
+      }
+    }
+  }
+
+  return finalMeta || { conversationId, sources: [], actions: [] };
+}

@@ -13,7 +13,10 @@ const chatConversationSchema = new mongoose.Schema({
   owner: { type: String, required: true, index: true },
   repository: { type: String, required: true, index: true },
   branch: { type: String, required: true, index: true },
+  title: { type: String, default: "New Chat" },
   messages: { type: [messageSchema], default: [] },
 }, { timestamps: true });
+
+chatConversationSchema.index({ owner: 1, repository: 1, branch: 1, updatedAt: -1 });
 
 module.exports = mongoose.models.ChatConversation || mongoose.model("ChatConversation", chatConversationSchema);

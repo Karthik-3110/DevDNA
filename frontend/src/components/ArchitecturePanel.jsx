@@ -130,8 +130,10 @@ function exportGraphPdf(filename, nodes, edges, title = "Architecture Graph") {
         ? `<rect x="${midX - 35}" y="${midY - 9}" width="70" height="18" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.75"/>
            <text x="${midX}" y="${midY + 3.5}" font-family="Arial, sans-serif" font-size="9" font-weight="600" fill="#475569" text-anchor="middle">${esc(labelText)}</text>`
         : "";
+      const stroke = e.style?.stroke || "#475569";
+      const dash = e.style?.strokeDasharray ? ` stroke-dasharray="${esc(e.style.strokeDasharray)}"` : "";
       return `<g>
-        <path d="M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}" stroke="#94a3b8" fill="none" stroke-width="1.8" marker-end="url(#arrow)"/>
+        <path d="M ${x1} ${y1} C ${x1} ${(y1 + y2) / 2}, ${x2} ${(y1 + y2) / 2}, ${x2} ${y2}" stroke="${esc(stroke)}"${dash} fill="none" stroke-width="1.8" marker-end="url(#arrow)"/>
         ${labelSvg}
       </g>`;
     })
@@ -231,7 +233,7 @@ function download(name, body, type) {
 }
 
 /* ----------------------- ReactFlow graph shell ----------------------- */
-function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, emptyMessage, ariaLabel, height = "h-[420px] sm:h-[560px]" }) {
+function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, emptyMessage, ariaLabel, height = "h-[420px] sm:h-[560px]", legend = null }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [instance, setInstance] = useState(null);
@@ -241,7 +243,7 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
   useEffect(() => { setEdges(graphEdges); }, [graphEdges, setEdges]);
   useEffect(() => {
     if (!instance || !graphNodes.length) return undefined;
-    const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 250, maxZoom: 1.1 }));
+    const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 }));
     return () => window.cancelAnimationFrame(frame);
   }, [instance, graphNodes.length]);
 
@@ -263,12 +265,17 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
         onNodeMouseMove={(event) => setHover((h) => (h ? { ...h, x: event.clientX, y: event.clientY } : h))}
         onNodeMouseLeave={() => setHover(null)}
         onInit={(inst) => { setInstance(inst); onInstance?.(inst); }}
-        fitView minZoom={0.2} maxZoom={1.6} proOptions={{ hideAttribution: true }} aria-label={ariaLabel}
+        fitView minZoom={0.15} maxZoom={1.6} proOptions={{ hideAttribution: true }} aria-label={ariaLabel}
         onlyRenderVisibleElements
       >
         <Background gap={20} size={1} color="#dbeafe" />
         <MiniMap nodeColor={(n) => COLORS[n.data?.nodeType || n.data?.type] || COLORS.file} maskColor="rgba(241,245,249,.72)" pannable zoomable />
       </ReactFlow>
+      {legend ? (
+        <div className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 shadow-sm backdrop-blur-xs">
+          {legend}
+        </div>
+      ) : null}
       {hover ? (
         <div className="pointer-events-none fixed z-50 max-w-[220px] rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg" style={{ left: hover.x + 14, top: hover.y + 14 }}>
           <p className="font-extrabold text-slate-800">{hover.data.label}</p>
@@ -428,9 +435,15 @@ function layerLayout(nodes, edges) {
     const index = row.findIndex((item) => item.id === node.id);
     const column = index % 4;
     const laneRow = Math.floor(index / 4);
-    const rowWidth = Math.min(row.length, 4) * 230;
-    return { ...node, position: { x: column * 230 - (rowWidth - 230) / 2, y: lane * 175 + laneRow * 105 } };
+    const rowWidth = Math.min(row.length, 4) * 250;
+    return { ...node, position: { x: column * 250 - (rowWidth - 250) / 2, y: lane * 195 + laneRow * 115 } };
   });
+}
+
+function isRuntimeFlowEdge(edge) {
+  if (edge?.flowType === "runtime") return true;
+  const rel = String(edge?.relationship || "").toLowerCase();
+  return ["calls", "sends data to", "returns data to", "queries", "streams to"].includes(rel);
 }
 
 function SystemView({ architecture, repo }) {
@@ -446,26 +459,77 @@ function SystemView({ architecture, repo }) {
       id: n.id, type: "flow", position: n.position,
       data: { ...n, label: n.label, nodeType: n.type, sub: n.role, emphasis: selected?.id === n.id, tooltip: n.confidence === "medium" ? "Inferred" : "Detected" },
     }));
-    const edges = rawEdges.map((e) => ({
-      id: e.id, source: e.source, target: e.target, label: e.relationship,
-      markerEnd: { type: MarkerType.ArrowClosed, color: "#94a3b8" },
-      labelStyle: { fill: "#475569", fontSize: 10, fontWeight: 700 }, labelBgStyle: { fill: "#f8fafc", fillOpacity: 0.9 },
-      style: { stroke: "#94a3b8", strokeWidth: 1.6 },
-    }));
+    const edges = rawEdges.map((e) => {
+      const runtime = isRuntimeFlowEdge(e);
+      const connected = !selected || e.source === selected.id || e.target === selected.id;
+      const strokeColor = runtime ? "#2563eb" : "#475569";
+      const countSuffix = !runtime && e.importCount > 1 ? ` (${e.importCount})` : "";
+      const label = `${e.relationship || "imports"}${countSuffix}`;
+      return {
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        type: "smoothstep",
+        pathOptions: { borderRadius: 12, offset: 18 },
+        animated: runtime,
+        label,
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          width: 18,
+          height: 18,
+          color: strokeColor,
+        },
+        labelStyle: {
+          fill: runtime ? "#1d4ed8" : "#334155",
+          fontSize: 10,
+          fontWeight: 700,
+        },
+        labelBgStyle: {
+          fill: runtime ? "#eff6ff" : "#ffffff",
+          fillOpacity: 0.94,
+          stroke: runtime ? "#93c5fd" : "#cbd5e1",
+          strokeWidth: 1,
+        },
+        labelBgPadding: [6, 3],
+        labelBgBorderRadius: 6,
+        style: {
+          stroke: strokeColor,
+          strokeWidth: runtime ? 2.2 : 1.8,
+          strokeDasharray: runtime ? undefined : "6 4",
+          opacity: connected ? 1 : 0.28,
+        },
+      };
+    });
     return { graphNodes: nodes, graphEdges: edges };
   }, [base, selected]);
 
   const detail = useMemo(() => (selected ? systemNodeDetail(selected, architecture) : null), [selected, architecture]);
+
+  const legend = (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+      <span className="font-bold text-slate-800">Direction: Source → Target</span>
+      <span className="inline-flex items-center gap-1.5">
+        <span className="inline-block w-5 border-t-2 border-dashed border-slate-600" />
+        <span>▶</span>
+        <span>Static dependency (imports)</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <span className="inline-block w-5 border-t-2 border-blue-600" />
+        <span className="text-blue-600">▶</span>
+        <span>Runtime flow (when detected)</span>
+      </span>
+    </div>
+  );
 
   return (
     <section className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
         <div>
           <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">System View</p>
-          <p className="mt-1 text-sm text-slate-500">The major parts of this repository and how a request flows through them.</p>
+          <p className="mt-1 text-sm text-slate-500">The major parts of this repository and their verified dependency & flow direction.</p>
         </div>
         <span className="flex gap-1">
-          <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2 })} icon={Maximize2} />
+          <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 })} icon={Maximize2} />
           <SmallButton label="PDF" onClick={() => exportGraphPdf(`${repo}-system.pdf`, graphNodes, graphEdges, `${repo} — System Architecture`)} icon={Download} />
         </span>
       </div>
@@ -474,6 +538,7 @@ function SystemView({ architecture, repo }) {
           graphNodes={graphNodes} graphEdges={graphEdges}
           onNodeClick={(node) => setSelected(node.data)} onInstance={setInstance}
           emptyMessage={base.emptyState} ariaLabel="System architecture graph" height="h-[420px] sm:h-[520px]"
+          legend={legend}
         />
         <aside className="border-t border-slate-200 p-5 lg:border-l lg:border-t-0">
           {detail ? (

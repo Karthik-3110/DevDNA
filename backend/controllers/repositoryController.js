@@ -301,6 +301,9 @@ async function getRepository(request, response) {
     const snapshot = current?.status === "ready"
       ? current
       : await queueSnapshot(owner, repo, defaultBranch, defaultBranch).catch(() => null);
+    if (snapshot?.status === "ready") {
+      require("../services/repositoryRagService").ensureIndex(owner, repo, defaultBranch).catch(() => null);
+    }
     return response.json({
       repository: serializeRepository(repository),
       cache: { stale: isStaleGitHubData(repository), status: isStaleGitHubData(repository) ? "stale" : "updated" },
