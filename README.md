@@ -1,241 +1,316 @@
-DevDNA
-Explore GitHub profiles. Understand repositories. Get closer to the code.
+# DevDNA
 
-DevDNA is a GitHub exploration and repository-insight platform. Search for a public GitHub developer, review their profile and development activity, compare developers, and open repositories to explore their files, architecture, technologies and code. AI-assisted features help summarize README files and answer questions about repository contents.
-Live application: https://devdna-r9c6.onrender.com
-Project status: Active development
+> Explore GitHub profiles, discover repositories, and understand the code behind a project.
 
-Contents
-- Overview
-- Features
-- How DevDNA works
-- Technology stack
-- Architecture
-- Getting started
-- Environment configuration
-- Run locally
-- Testing and production build
-- Deployment
-- Data freshness and API usage
-- Security
-- Known limitations
-- Contributing
-- License
-Overview
-GitHub contains a large amount of information about a developer and their work, but understanding that information often means moving between profile pages, repositories, files and commit histories. DevDNA brings these views together in one workspace.
+[![React](https://img.shields.io/badge/React-Frontend-149ECA?logo=react&logoColor=white)](https://react.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-Backend-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![MongoDB](https://img.shields.io/badge/MongoDB-Database-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
+[![GitHub API](https://img.shields.io/badge/GitHub-REST_API-181717?logo=github&logoColor=white)](https://docs.github.com/en/rest)
+[![Google Gemini](https://img.shields.io/badge/AI-Google_Gemini-8E75B2?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 
-A typical journey looks like this:
-1. Search for a GitHub username.
-2. Review the developer's public profile, repository statistics, languages and activity.
-3. Compare the developer with another public GitHub profile, when needed.
-4. Open a repository and explore its README, folders, source files and project structure.
-5. Review static architecture and dependency insights.
-6. Ask repository-related questions using the AI chat, where repository context has been indexed and is available.
-DevDNA is intended for exploring public GitHub information. Access to private repositories or private account data is not implied.
-Features
-1. GitHub profile dashboard
+**Live application:** https://devdna-r9c6.onrender.com
+
+---
+
+## Table of Contents
+
+- [About](#about)
+- [Features](#features)
+- [Application Workflow](#application-workflow)
+- [Technology Stack](#technology-stack)
+- [Project Structure](#project-structure)
+- [Getting Started](#getting-started)
+- [Environment Variables](#environment-variables)
+- [Available Scripts](#available-scripts)
+- [Deployment](#deployment)
+- [Data, Caching, and API Usage](#data-caching-and-api-usage)
+- [Security](#security)
+- [Limitations](#limitations)
+- [Contributing](#contributing)
+- [License](#license)
+
+## About
+
+**DevDNA** is a web application for exploring public GitHub developer profiles and understanding the repositories behind them. Search for a GitHub username to review profile information, repository statistics, programming languages, and development activity. Open a repository to inspect its files, explore its structure, review available architecture insights, and ask questions about its code.
+
+DevDNA brings profile discovery and repository exploration into one workspace. It uses GitHub as the source of public developer and repository information, MongoDB for application storage and caching, and Google Gemini for selected AI-assisted features.
+
+## Features
+
+### Developer Profiles
+
 - Search for public GitHub users by username.
-- View profile details, avatar, bio and available public links.
-- Review public repository, follower and following counts.
-- View language distribution and developer activity summaries.
-- Browse repositories from the developer dashboard.
-2. Profile comparison
-- Compare two GitHub profiles side by side.
-- Review key profile statistics and developer information.
-- Compare language and repository-related insights in one view.
-3. Repository explorer
+- View available profile details, avatar, bio, and public links.
+- Review public repository, follower, and following counts.
+- Explore language distribution and development activity insights.
+
+### Profile Comparison
+
+- Compare two public GitHub profiles side by side.
+- Review repository and profile statistics.
+- Compare available language and developer insights.
+
+### Repository Explorer
+
 - Browse a developer's public repositories.
-- Search and filter repositories by available metadata, including language.
-- Sort repository results using supported repository fields.
-- Open a repository workspace for deeper inspection.
-4. Repository workspace
-The repository workspace brings several project-inspection tools together:
-Area	What it provides
-Overview	Repository information, README preview and key metadata.
-Code explorer	Folder tree, file selection and source-code viewing.
-Live preview	An isolated preview of supported React/UI components, with refresh and fullscreen controls. Support depends on the repository's dependencies and runtime requirements.
-README tools	Rendered README content and an AI-assisted summary.
-Analysis	A structured summary of the repository's purpose, technologies, files and available technical findings.
-Architecture	Repository structure and static dependency views generated from analyzed source files.
-Activity	Available commit and development-activity information.
-Repository chat	Ask questions about repository content available to the indexing and retrieval pipeline.
+- Search repositories and filter by programming language.
+- Sort repositories using supported metadata.
+- Open a repository for a detailed project view.
 
+### Repository Workspace
 
-File and repository download actions are available in supported parts of the workspace.
-5. Architecture and dependency insights
-DevDNA analyzes repository files to identify project areas and relationships between files. Available views include system, folder, module, dependency, data-flow, request-flow, file, feature, infrastructure, security, AI and change-impact views, depending on the repository data and analyzer support.
+| Section | Description |
+|---|---|
+| **Overview** | Repository details, key metadata, and README preview. |
+| **Code Explorer** | Browse folders, select files, and inspect source code. |
+| **Live Preview** | Preview supported React/UI components in an isolated browser environment. |
+| **README** | Read rendered Markdown and request an AI-assisted summary. |
+| **Analysis** | Review the repository purpose, technologies, structure, and available findings. |
+| **Architecture** | Explore generated system, folder, module, dependency, and other architecture views. |
+| **Activity** | Review available commit and development-activity information. |
+| **Repository Chat** | Ask questions about repository content available to the indexing and retrieval system. |
 
-Important: These diagrams are based on static repository analysis and detected source relationships. They should not be interpreted as guaranteed runtime traces or proof of the order in which a production application executes requests.
-6. AI-assisted repository tools
-- Summarize README content using Google Gemini.
-- Ask questions about a repository through the repository chat.
-- Use retrieved repository context to ground answers when the relevant files have been indexed.
-AI results depend on the quality, size and availability of repository data and the configured Gemini model/API access. They should be checked against the source code for important decisions.
-How DevDNA works
-At a high level, DevDNA follows this flow:
-Browser
-  |
-  v
-React + Vite frontend
-  |
-  v
-Express API
-  |                     \
-  v                      v
-GitHub REST API       MongoDB
-  |                      |
-  +---- profile and -----+
-        repository data
+Additional workspace actions include supported file, folder, and repository downloads.
 
-Repository files
-  |
-  v
-Analysis / indexing
-  |
-  +----> Architecture and dependency views
-  |
-  +----> Repository chat context
-  |
-  +----> README summary through Google Gemini
-The frontend communicates with the backend. The backend retrieves GitHub information, uses MongoDB for persisted application data and caching, and coordinates repository analysis and AI-assisted functionality.
-Technology stack
-Layer	Technologies
-Frontend	React, Vite, JavaScript
-Styling	Tailwind CSS
-Routing and interface	React Router, Lucide icons
-Architecture visualization	React Flow
-Backend	Node.js, Express
-Database	MongoDB, Mongoose
-GitHub integration	GitHub REST API
-AI features	Google Gemini API
-Deployment	Render (current public deployment)
+### Architecture and Dependency Insights
 
+DevDNA can generate views such as:
 
-The exact package versions are defined by the project's package manifests and lockfiles.
-Architecture
-The repository is organized into separate frontend and backend applications. The following is a high-level guide; use the current source tree as the authority for exact filenames and module boundaries.
+- System View
+- Folder View
+- Module View
+- Dependency View
+- Data Flow View
+- Request Flow View
+- File View
+- Feature View
+- Infrastructure View
+- Security View
+- AI View
+- Change Impact View
+
+The available results depend on the repository files that can be retrieved and analyzed. These are static-analysis views based on detected source relationships; they are not guaranteed runtime traces.
+
+### AI-Assisted Features
+
+- Generate README summaries using Google Gemini.
+- Ask repository-related questions through the repository chat.
+- Use indexed repository content as context for supported questions.
+
+AI responses may be incomplete or inaccurate. Verify important technical conclusions against the repository source.
+
+## Application Workflow
+
+1. Enter a public GitHub username.
+2. DevDNA retrieves available profile and repository information.
+3. Explore profile statistics, languages, and activity.
+4. Select a repository to open its workspace.
+5. Inspect source files, README content, architecture, and activity.
+6. Use repository chat and AI-assisted summaries where configured and supported.
+
+## Technology Stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React, Vite, JavaScript |
+| Styling | Tailwind CSS |
+| Routing | React Router |
+| Icons | Lucide React |
+| Architecture visualization | React Flow |
+| Backend | Node.js, Express |
+| Database | MongoDB, Mongoose |
+| Developer/repository data | GitHub REST API |
+| AI features | Google Gemini API |
+| Deployment | Render (current public deployment) |
+
+Exact dependency versions are defined in the project's `package.json` files and lockfiles.
+
+## Project Structure
+
+The application is separated into frontend and backend projects. The following is a high-level guide; the checked-out source tree is the authoritative reference for exact files and modules.
+
+```text
 DevDNA/
 ├── frontend/
-│   └── React + Vite application
-│       ├── src/components/   Reusable UI components
-│       ├── src/pages/        Route-level pages
-│       └── src/lib/          Frontend API and helper modules
+│   ├── src/
+│   │   ├── components/       # Reusable interface components
+│   │   ├── pages/            # Route-level pages
+│   │   └── lib/              # API clients and frontend utilities
+│   └── package.json
 │
 ├── backend/
-│   ├── controllers/          HTTP request handlers
-│   ├── routes/               API route definitions
-│   ├── services/              GitHub, storage, analysis and AI services
-│   ├── models/                MongoDB/Mongoose models
-│   └── utils/                 Shared backend utilities
+│   ├── controllers/          # Request handlers
+│   ├── routes/               # API route definitions
+│   ├── services/             # GitHub, database, analysis, and AI services
+│   ├── models/               # MongoDB/Mongoose models
+│   ├── utils/                # Shared backend utilities
+│   └── package.json
 │
-├── docs/                      Project documentation
+├── docs/                     # Project documentation
+├── package.json              # Root scripts, if configured
 └── README.md
-Getting started
-Prerequisites
-Install the following before running DevDNA locally:
-- Node.js version supported by the project's package manifests.
-- npm.
-- A MongoDB database (local MongoDB or MongoDB Atlas).
-- A GitHub Personal Access Token for authenticated GitHub API requests.
-- A Google Gemini API key for AI-assisted features.
-1. Clone the repository
-Replace the placeholder with the Git URL for your DevDNA repository:
-git clone <YOUR_DEVDNA_REPOSITORY_URL>
+```
+
+## Getting Started
+
+### Prerequisites
+
+Install the following:
+
+- [Node.js](https://nodejs.org/) and npm
+- [MongoDB](https://www.mongodb.com/) (local instance or MongoDB Atlas)
+- A GitHub Personal Access Token for authenticated GitHub API requests
+- A Google Gemini API key for AI-assisted features
+
+### 1. Clone the repository
+
+Replace the placeholder with the Git URL of your repository:
+
+```bash
+git clone <YOUR_REPOSITORY_URL>
 cd DevDNA
-2. Install dependencies
+```
+
+### 2. Install dependencies
+
 From the project root:
+
+```bash
 npm --prefix backend install
 npm --prefix frontend install
-3. Configure environment variables
-Create backend/.env and add the configuration described below. Do not commit this file.
-4. Start the applications
-Open two terminals at the project root.
+```
 
-Terminal 1 — Backend
+If the repository defines root-level installation scripts or a workspace configuration, follow the commands in its `package.json` instead.
+
+### 3. Configure environment variables
+
+Create `backend/.env` and add the variables required by your backend configuration. See [Environment Variables](#environment-variables).
+
+### 4. Start the application
+
+If the root `package.json` provides the scripts below, run the backend and frontend in separate terminals from the project root.
+
+**Terminal 1 — Backend**
+
+```bash
 npm run dev:backend
-Terminal 2 — Frontend
+```
+
+**Terminal 2 — Frontend**
+
+```bash
 npm run dev:frontend
-The backend has previously been run on http://localhost:5000 and the Vite frontend on http://localhost:5173. If your local configuration uses different ports, follow the values in the current server and Vite configuration.
-Environment configuration
-Create backend/.env using the variables expected by the backend configuration. The following names are used by the DevDNA setup described in this project:
+```
+
+The development defaults previously used by the project are `http://localhost:5000` for the backend and `http://localhost:5173` for the frontend. Confirm the active ports in the current server and Vite configuration.
+
+## Environment Variables
+
+Example `backend/.env` configuration:
+
+```dotenv
 PORT=5000
 MONGO_URI=your_mongodb_connection_string
 GITHUB_TOKEN=your_github_personal_access_token
 GEMINI_API_KEY=your_google_gemini_api_key
 CLIENT_ORIGIN=http://localhost:5173
-Variable	Purpose
-PORT	Port used by the Express server, if configurable.
-MONGO_URI	MongoDB connection string.
-GITHUB_TOKEN	Server-side token for authenticated GitHub API requests.
-GEMINI_API_KEY	Server-side key for Gemini-powered features.
-CLIENT_ORIGIN	Allowed frontend origin for CORS configuration.
+```
 
+| Variable | Purpose |
+|---|---|
+| `PORT` | Port on which the Express server listens. |
+| `MONGO_URI` | MongoDB connection string. |
+| `GITHUB_TOKEN` | Server-side token used for authenticated GitHub API requests. |
+| `GEMINI_API_KEY` | Server-side key for Gemini-powered features. |
+| `CLIENT_ORIGIN` | Allowed frontend origin for CORS, if used by the backend configuration. |
 
-Check the backend's environment validation and .env.example before deployment. If the current code uses additional variables, configure those as well. Never place GITHUB_TOKEN, GEMINI_API_KEY or MongoDB credentials in frontend environment variables.
-Testing and production build
-Run the backend test suite:
-npm --prefix backend test
-Build the frontend:
-npm run build:frontend
-Before merging or deploying, also verify the main user flows manually:
-- Search a GitHub username and open its dashboard.
-- Open the repository explorer and filter repositories.
-- Open a repository, navigate folders and view source files.
-- Test supported live previews.
-- Test README rendering and Gemini summarization.
-- Test architecture and analysis views.
-- Test repository chat and conversation history.
-- Test profile comparison.
-- Check browser console and backend logs for errors.
-Only report tests as passing when they have actually been run successfully in the current environment.
-Deployment
-DevDNA is currently deployed on Render:
+**Important:** Check `backend/.env.example` and the backend's environment validation for the exact variables required by the current code. Add any additional required values there. Never commit `.env` files or expose server-side secrets through frontend variables.
 
-https://devdna-r9c6.onrender.com
+## Available Scripts
 
-For a production deployment:
-1. Connect the repository to the deployment provider.
-2. Configure the backend as a Node.js web service using the project's existing start command.
-3. Configure the frontend as a static site or use the existing deployment configuration in the repository.
-4. Set the production MongoDB connection string, GitHub token, Gemini API key and allowed frontend origin in the provider's environment settings.
-5. Configure the frontend's API base URL to point to the deployed backend, using the variable or configuration mechanism already defined in frontend/src/lib/githubApi.js and the Vite setup.
-6. Ensure CORS allows the deployed frontend origin.
-7. Build and deploy the frontend and backend.
-8. Test direct navigation and page refreshes on all supported routes, GitHub requests, AI features and repository previews.
-Do not assume a deployment is healthy because the build succeeds. Verify the deployed application in a browser and inspect provider logs for runtime errors.
-Data freshness and API usage
-DevDNA uses GitHub as the source for public profile and repository information. MongoDB is used for persisted data and caching to reduce repeated upstream requests.
+The following commands have been used by the project. Confirm that they exist in the current root and backend `package.json` files before running them.
 
-Depending on the resource and current backend implementation, freshness mechanisms may include:
+| Command | Purpose |
+|---|---|
+| `npm run dev:backend` | Start the backend in development mode. |
+| `npm run dev:frontend` | Start the Vite frontend in development mode. |
+| `npm run build:frontend` | Create a production frontend build. |
+| `npm --prefix backend test` | Run backend tests. |
+
+## Deployment
+
+The current public deployment is hosted on Render:
+
+**https://devdna-r9c6.onrender.com**
+
+For a new or updated deployment:
+
+1. Connect the Git repository to Render.
+2. Configure the backend as a Node.js web service using the production start command defined by the backend package scripts.
+3. Configure the frontend according to the existing Render configuration (static site or the project's configured frontend service).
+4. Add the required environment variables in Render's environment settings.
+5. Set the frontend API base URL to the deployed backend URL using the configuration already supported by the frontend.
+6. Configure backend CORS to allow the deployed frontend origin.
+7. Deploy both services and inspect their build and runtime logs.
+8. Test the live application, including direct navigation and page refreshes on supported routes.
+
+A successful build alone does not confirm a healthy deployment. Verify the deployed site in a browser and check both frontend and backend logs for runtime errors.
+
+## Data, Caching, and API Usage
+
+GitHub is the source for public profile and repository information. MongoDB is used for application storage and caching to reduce repeated upstream requests.
+
+Depending on the endpoint and current backend implementation, the data layer may use:
+
 - Cached responses for repeat visits.
-- Conditional requests using ETags or Last-Modified metadata.
-- Reuse of unchanged responses when GitHub returns 304 Not Modified.
+- ETag and `Last-Modified` conditional requests.
+- Reuse of cached responses when GitHub returns `304 Not Modified`.
 - Background refresh and incremental repository processing where supported.
 - Rate-limit-aware request handling.
-A cached response is not automatically current. The application should distinguish fresh data from cached or stale data when the latest GitHub response cannot be obtained. GitHub API limits and endpoint-specific behavior determine how quickly changes can be detected; DevDNA cannot guarantee instant updates for every public profile or repository.
-Security
-- Keep GitHub, Gemini and database credentials on the backend.
-- Add .env files to .gitignore.
-- Never commit real API keys, access tokens or database passwords.
-- Do not log authorization headers or secret values.
-- Validate and limit incoming API requests.
-- Restrict CORS to the intended frontend origins in production.
-- Treat repository source code and README content as untrusted input when rendering, analyzing or passing it to AI services.
-- Review permissions and token scopes before deployment.
-If a secret is accidentally committed or shared, revoke or rotate it immediately and replace it in the deployment environment.
-Known limitations
-- Only public GitHub information accessible to the configured token and API permissions can be retrieved.
-- GitHub rate limits, service availability and network conditions can delay refreshes.
-- Live Preview support depends on the selected component, its package dependencies, environment variables and browser runtime requirements. Not every repository component can run safely or completely in an isolated preview.
-- Architecture diagrams are static analysis outputs; they do not automatically represent runtime execution or distributed production infrastructure.
-- Repository chat and AI summaries depend on successfully retrieved/indexed content and Gemini API availability. AI output can be incomplete or incorrect and should be verified against source files.
-- Very large repositories may require limits or selective indexing to control processing time and storage.
-Contributing
-Contributions, bug reports and suggestions are welcome.
+
+Cached data is not necessarily the latest data. When GitHub is unavailable or rate limited, the application may need to show the last successfully stored response. Data freshness depends on endpoint behavior, refresh scheduling, API limits, and network availability; instant updates cannot be guaranteed for every public profile or repository.
+
+## Security
+
+- Keep GitHub tokens, Gemini API keys, and database credentials on the backend.
+- Add `.env` files to `.gitignore`.
+- Never commit real credentials or access tokens.
+- Never log authorization headers or secret values.
+- Validate incoming requests and restrict CORS to trusted origins in production.
+- Treat repository source code and README content as untrusted input when rendering, analyzing, or sending content to AI services.
+- Review token permissions and use only the scopes required by the application.
+
+If a secret is accidentally committed or exposed, revoke or rotate it immediately and update the deployment environment.
+
+## Limitations
+
+- DevDNA focuses on public GitHub information available through the configured API access and permissions.
+- GitHub rate limits, network conditions, and service availability can delay data refreshes.
+- Live Preview supports only components compatible with its isolated preview environment. Components requiring unavailable secrets, backend services, browser capabilities, or unsupported dependencies may not render fully.
+- Architecture diagrams are generated from static repository analysis and should not be treated as guaranteed runtime execution maps.
+- Repository chat and AI summaries depend on retrieved/indexed content and Gemini availability. Responses can be incomplete or incorrect.
+- Large repositories may require selective file analysis or indexing limits.
+
+## Contributing
+
+Contributions, bug reports, and suggestions are welcome.
+
 1. Fork the repository.
 2. Create a focused branch for your change.
-3. Keep changes scoped and follow the existing JavaScript and Tailwind conventions.
-4. Preserve existing API contracts and application behavior unless the change explicitly requires an update.
+3. Follow the existing JavaScript and Tailwind CSS conventions.
+4. Keep changes scoped and preserve existing API contracts unless the change requires otherwise.
 5. Run relevant tests and the production frontend build.
-6. Open a pull request describing the change, motivation and verification performed.
-For bugs, include reproduction steps, expected behavior, actual behavior and relevant sanitized logs. Never include API keys, tokens or private user data in an issue.
+6. Open a pull request describing the change and the verification performed.
+
+When reporting a bug, include reproduction steps, expected behavior, actual behavior, and sanitized logs. Do not include API keys, access tokens, private user data, or database credentials.
+
+## License
+
+No license has been specified in the project information available for this README. Add the chosen license text in a `LICENSE` file and update this section before distributing the project as open source. Until a license is added, do not assume that others have permission to use, modify, or redistribute the code.
+
+---
+
+<p align="center">
+  <strong>DevDNA</strong><br />
+  Explore profiles. Discover repositories. Understand the code.
+</p>
