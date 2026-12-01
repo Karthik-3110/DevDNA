@@ -27,7 +27,6 @@
 - [Security](#security)
 - [Limitations](#limitations)
 - [Contributing](#contributing)
-- [License](#license)
 
 ## About
 
@@ -303,10 +302,6 @@ Contributions, bug reports, and suggestions are welcome.
 6. Open a pull request describing the change and the verification performed.
 
 When reporting a bug, include reproduction steps, expected behavior, actual behavior, and sanitized logs. Do not include API keys, access tokens, private user data, or database credentials.
-
-## License
-
-No license has been specified in the project information available for this README. Add the chosen license text in a `LICENSE` file and update this section before distributing the project as open source. Until a license is added, do not assume that others have permission to use, modify, or redistribute the code.
 
 ---
 
