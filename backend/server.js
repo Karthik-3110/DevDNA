@@ -2,6 +2,7 @@ require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
+const mongoose = require("mongoose");
 const { connectDB, isDatabaseConnected } = require("./config/db");
 const userRoutes = require("./routes/userRoutes");
 const repositoryRoutes = require("./routes/repositoryRoutes");
@@ -10,7 +11,15 @@ const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubSe
 const { startBackgroundWorker } = require("./services/backgroundJobService");
 
 const app = express();
+app.disable("x-powered-by");
 const PORT = process.env.PORT || 5000;
+
+app.use((_request, response, next) => {
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("X-Frame-Options", "SAMEORIGIN");
+  response.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
 
 function normalizeOrigin(value) {
   return String(value || "").trim().replace(/\/+$/, "");
@@ -97,6 +106,23 @@ app.use("/api/users", userRoutes);
 app.use("/api/repos", repositoryRoutes);
 app.use("/api/webhooks", webhookRoutes);
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
 });
+
+function shutdown(signal) {
+  console.log(`Received ${signal}; shutting down gracefully...`);
+  server.close(async () => {
+    try {
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.connection.close();
+      }
+    } finally {
+      process.exit(0);
+    }
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

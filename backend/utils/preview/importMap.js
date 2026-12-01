@@ -27,6 +27,12 @@ const RUNTIME_ROOTS = new Set(["react", "react-dom"]);
 // Bare CSS specifiers that are framework directives rather than real modules.
 const STYLE_FRAMEWORKS = new Set(["tailwindcss", "tailwindcss/base", "tailwindcss/components", "tailwindcss/utilities", "tw-animate-css"]);
 
+const FIREBASE_SHARED_INTERNALS = ["@firebase/app", "@firebase/component", "@firebase/util"];
+
+function isFirebaseSpecifier(name = "") {
+  return name === "firebase" || name.startsWith("@firebase/");
+}
+
 function readDependencies(packageJsonText = "") {
   try {
     const parsed = JSON.parse(packageJsonText);
@@ -116,7 +122,36 @@ function buildImportMap(specifiers = [], packageJsonText = "") {
     const version = pinnedVersion(dependencies[name]);
     const subpath = subpathOf(clean, name);
     const pin = version ? `@${version}` : "";
-    imports[clean] = `${CDN_ORIGIN}/${name}${pin}${subpath}?external=react,react-dom`;
+
+    if (isFirebaseSpecifier(name)) {
+      const firebaseVersion =
+        pinnedVersion(dependencies.firebase) ||
+        pinnedVersion(dependencies["@firebase/app"]) ||
+        pinnedVersion(dependencies["@firebase/auth"]) ||
+        version;
+      const firebasePin = name === "firebase" && firebaseVersion ? `@${firebaseVersion}` : pin;
+      const depsParam = firebaseVersion ? `&deps=firebase@${firebaseVersion}` : "";
+      const externals = ["react", "react-dom", ...FIREBASE_SHARED_INTERNALS.filter((pkg) => pkg !== name)].join(",");
+      imports[clean] = `${CDN_ORIGIN}/${name}${firebasePin}${subpath}?external=${externals}${depsParam}`;
+
+      // Guarantee one shared @firebase/app, @firebase/component, and @firebase/util
+      // instance across firebase/app, firebase/auth, and all @firebase/* modules.
+      for (const internalPkg of FIREBASE_SHARED_INTERNALS) {
+        if (!imports[internalPkg]) {
+          const internalVer = pinnedVersion(dependencies[internalPkg]);
+          const internalPin = internalVer ? `@${internalVer}` : "";
+          const internalDeps = firebaseVersion ? `?deps=firebase@${firebaseVersion}` : "";
+          imports[internalPkg] = `${CDN_ORIGIN}/${internalPkg}${internalPin}${internalDeps}`;
+        }
+      }
+      if (!imports["firebase/app"]) {
+        const fbAppPin = firebaseVersion ? `@${firebaseVersion}` : "";
+        const depsSuffix = firebaseVersion ? `&deps=firebase@${firebaseVersion}` : "";
+        imports["firebase/app"] = `${CDN_ORIGIN}/firebase${fbAppPin}/app?external=react,react-dom,@firebase/app,@firebase/component,@firebase/util${depsSuffix}`;
+      }
+    } else {
+      imports[clean] = `${CDN_ORIGIN}/${name}${pin}${subpath}?external=react,react-dom`;
+    }
 
     if (!seenPackages.has(name)) {
       seenPackages.add(name);

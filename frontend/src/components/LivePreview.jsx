@@ -85,6 +85,10 @@ function categorizeFrameError(message = "") {
     return "dependency-resolution";
   }
 
+  if (/Component\s+\w+\s+has not been registered yet/i.test(message)) {
+    return "dependency-resolution";
+  }
+
   return "runtime";
 }
 
@@ -225,13 +229,18 @@ export default function LivePreview({
       });
     }, 45000);
 
-    fetchComponentPreview(owner, repo, {
-      path,
-      branch,
-      exportName: activeExport,
-      component: capability.component,
-      mode: capability.mode,
-    })
+    fetchComponentPreview(
+      owner,
+      repo,
+      {
+        path,
+        branch,
+        exportName: activeExport,
+        component: capability.component,
+        mode: capability.mode,
+      },
+      { force: refreshKey > 0 }
+    )
       .then((payload) => {
         if (cancelled) return;
         window.clearTimeout(timeoutId);

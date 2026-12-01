@@ -553,7 +553,7 @@ async function buildPreview({ owner, repo, ref, path: filePath, exportName = "",
     if (!files.has(filePath) && !(await files.probe(filePath))) {
       throw failureError(FAILURE.SOURCE_LOAD, "Preview source unavailable", `${filePath} was not found on branch ${ref}.`, { specifier: filePath });
     }
-    const previewCacheKey = `preview:${owner}/${repo}@${ref}:${filePath}:${files.tree.get(filePath)?.sha || ""}:${files.treeSha}:${exportName}:${mode}`;
+    const previewCacheKey = `preview:v2:${owner}/${repo}@${ref}:${filePath}:${files.tree.get(filePath)?.sha || ""}:${files.treeSha}:${exportName}:${mode}`;
     const cachedPreview = await getCachedDerived(previewCacheKey);
     if (cachedPreview) return { ...cachedPreview, cached: true };
     stages.finish("source", `${files.tree.size} repository files indexed${files.truncated ? " (tree truncated)" : ""}`);
