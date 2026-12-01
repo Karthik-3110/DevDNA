@@ -7,6 +7,8 @@ const {
   getRepositoryArchitecture,
   getRepositoryPreview,
   summarizeReadmeRepository,
+  syncRepositoryHandler,
+  getRepositorySyncStatus,
   downloadRepositoryFile,
   downloadRepositoryFolder,
   downloadRepositoryArchive,
@@ -36,6 +38,8 @@ router.get("/:owner/:repo/activity", getRepositoryActivity);
 router.get("/:owner/:repo/contents", getRepositoryContents);
 router.get("/:owner/:repo/architecture", getRepositoryArchitecture);
 router.post("/:owner/:repo/readme-summary", summarizeReadmeRepository);
+router.post("/:owner/:repo/sync", syncRepositoryHandler);
+router.get("/:owner/:repo/sync", getRepositorySyncStatus);
 router.get("/:owner/:repo/preview", getRepositoryPreview);
 router.get("/:owner/:repo/download/file", downloadRepositoryFile);
 router.get("/:owner/:repo/download/folder", downloadRepositoryFolder);

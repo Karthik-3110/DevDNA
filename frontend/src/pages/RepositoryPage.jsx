@@ -94,6 +94,16 @@ export default function RepositoryPage() {
   const [branch, setBranch] = useState("");
   const [activeTab, setActiveTab] = useState("overview");
 
+  useEffect(() => {
+    if (activeTab === "chat") {
+      document.title = "DevDNA | Repository Chat";
+    } else if (owner && repo) {
+      document.title = `DevDNA | ${owner}/${repo}`;
+    } else {
+      document.title = "DevDNA";
+    }
+  }, [activeTab, owner, repo]);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -484,11 +494,8 @@ export default function RepositoryPage() {
               REPOSITORY HERO
           ================================================= */}
 
-          <header className="relative mt-4 overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_12px_40px_rgba(15,23,42,0.06)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_18px_50px_rgba(37,99,235,0.08)]">
+          <header className="relative mt-4 overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
             {repository.cacheStale ? <p className="mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">Showing cached GitHub data while GitHub is unavailable.</p> : null}
-
-            {/* Decorative glow */}
-            <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-blue-100/60 blur-3xl" />
 
             <div className="relative p-4 sm:p-7">
 
@@ -531,14 +538,14 @@ export default function RepositoryPage() {
                     href={repository.htmlUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="group inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#10284B] px-3 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-blue-700 hover:shadow-[0_8px_20px_rgba(37,99,235,0.22)] active:scale-95 sm:flex-none sm:px-4"
+                    className="group inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3.5 py-2.5 text-sm font-semibold text-white transition-colors duration-200 hover:bg-[#06BCD4] hover:text-[#08152F] sm:flex-none sm:px-4"
                   >
                     <span>Open on GitHub</span>
                     <ExternalLink size={15} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </a>
                   <a
                     href={repositoryDownloadUrl(owner, repo, "", { branch })}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 sm:flex-none sm:px-3.5"
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] sm:flex-none sm:px-4"
                   >
                     <Download size={15} /> Download repository
                   </a>
@@ -605,25 +612,25 @@ export default function RepositoryPage() {
                     onClick={() =>
                       setActiveTab(id)
                     }
-                    className={`group relative inline-flex shrink-0 items-center gap-2 px-4 py-3.5 text-sm font-bold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    className={`group relative inline-flex shrink-0 items-center gap-2 px-4 py-3.5 text-sm font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                       active
-                        ? "text-blue-700"
-                        : "text-slate-500 hover:text-blue-700"
+                        ? "text-[#08152F]"
+                        : "text-slate-500 hover:text-[#2563EB]"
                     }`}
                   >
                     <Icon
                       size={16}
-                      className={`transition-transform duration-200 ${
+                      className={`transition-colors duration-200 ${
                         active
-                          ? "scale-110"
-                          : "group-hover:scale-110"
+                          ? "text-[#2563EB]"
+                          : "text-slate-400 group-hover:text-[#2563EB]"
                       }`}
                     />
 
                     {label}
 
                     <span
-                      className={`absolute bottom-0 left-0 h-0.5 rounded-full bg-blue-700 transition-all duration-300 ${
+                      className={`absolute bottom-0 left-0 h-[2px] bg-[#06BCD4] transition-all duration-300 ${
                         active
                           ? "w-full"
                           : "w-0 group-hover:w-full"

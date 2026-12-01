@@ -1,11 +1,11 @@
-
 import {
   AlertCircle,
-  Inbox,
-  RefreshCw,
-  Sparkles,
+  CheckCircle2,
   Clock3,
   FileSearch,
+  Inbox,
+  Info,
+  RefreshCw,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -13,7 +13,7 @@ export function Skeleton({ className = "" }) {
   return (
     <div
       aria-hidden="true"
-      className={`animate-pulse rounded-xl bg-gradient-to-r from-slate-100 via-slate-200/80 to-slate-100 ${className}`}
+      className={`animate-pulse rounded-lg bg-[#e6effa] ${className}`}
     />
   );
 }
@@ -21,35 +21,34 @@ export function Skeleton({ className = "" }) {
 export function SectionSkeleton({ cards = 3 }) {
   return (
     <div
-      className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3"
+      className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3"
       aria-label="Loading content"
       aria-busy="true"
     >
       {Array.from({ length: cards }, (_, index) => (
         <div
           key={index}
-          className="overflow-hidden rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm"
+          className="overflow-hidden rounded-xl border border-[#dbe9f8] bg-white p-5"
         >
           <div className="flex items-center gap-3">
-            <Skeleton className="h-12 w-12 rounded-xl" />
+            <Skeleton className="h-10 w-10 rounded-lg" />
             <div className="flex-1 space-y-2">
               <Skeleton className="h-4 w-2/3" />
               <Skeleton className="h-3 w-1/3" />
             </div>
           </div>
 
-          <div className="mt-7 space-y-3">
+          <div className="mt-6 space-y-2.5">
             <Skeleton className="h-3 w-full" />
             <Skeleton className="h-3 w-5/6" />
-            <Skeleton className="h-3 w-4/6" />
           </div>
 
-          <div className="mt-7 flex gap-2">
-            <Skeleton className="h-7 w-20 rounded-lg" />
-            <Skeleton className="h-7 w-24 rounded-lg" />
+          <div className="mt-6 flex gap-2">
+            <Skeleton className="h-6 w-20 rounded-md" />
+            <Skeleton className="h-6 w-24 rounded-md" />
           </div>
 
-          <Skeleton className="mt-7 h-10 w-full rounded-xl" />
+          <Skeleton className="mt-6 h-10 w-full rounded-lg" />
         </div>
       ))}
     </div>
@@ -100,26 +99,26 @@ export function ErrorState({
   return (
     <section
       role="alert"
-      className="relative overflow-hidden rounded-[24px] border border-red-100 bg-white shadow-[0_12px_35px_rgba(15,23,42,0.04)]"
+      className="overflow-hidden rounded-xl border border-red-200 bg-white"
     >
-      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-red-400 via-rose-500 to-red-400" />
+      <div className="h-[2px] w-full bg-red-500" />
 
       <div className="px-6 py-10 text-center sm:px-10">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-red-100 bg-red-50">
-          <AlertCircle size={29} className="text-red-500" />
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-red-200 bg-red-50 text-red-600">
+          <AlertCircle size={22} aria-hidden="true" />
         </div>
 
-        <h2 className="mt-5 text-xl font-bold tracking-tight text-slate-950">
+        <h2 className="mt-4 text-lg font-semibold tracking-tight text-[#08152F]">
           {title}
         </h2>
 
-        <p className="mx-auto mt-2 max-w-md text-sm leading-7 text-slate-500">
+        <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-600">
           {visibleMessage || "Something unexpected happened. Please try again."}
         </p>
 
         {waiting && (
-          <div className="mx-auto mt-5 inline-flex items-center gap-2 rounded-xl border border-amber-100 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-700">
-            <Clock3 size={15} />
+          <div className="mx-auto mt-4 inline-flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 font-mono text-xs font-semibold text-amber-800">
+            <Clock3 size={14} aria-hidden="true" />
             Try again in {formatRemaining()}
           </div>
         )}
@@ -130,21 +129,18 @@ export function ErrorState({
               type="button"
               onClick={onRetry}
               disabled={waiting}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#172554] px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-blue-950/10 transition-all duration-200 hover:-translate-y-0.5 hover:bg-blue-700 hover:shadow-blue-900/20 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:translate-y-0"
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#06BCD4] hover:text-[#08152F] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <RefreshCw
-                size={15}
-                className={waiting ? "" : "transition-transform duration-300 group-hover:rotate-180"}
-              />
+              <RefreshCw size={15} aria-hidden="true" />
               {waiting ? "Please wait" : "Try again"}
             </button>
           </div>
         )}
       </div>
 
-      <div className="border-t border-red-50 bg-red-50/30 px-5 py-3 text-center">
-        <span className="text-[11px] font-medium tracking-wide text-slate-400">
-          DEV DNA · ERROR RECOVERY
+      <div className="border-t border-red-100 bg-red-50/40 px-5 py-2.5 text-center">
+        <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-500">
+          DevDNA · Error Recovery
         </span>
       </div>
     </section>
@@ -157,33 +153,23 @@ export function EmptyState({
   action,
 }) {
   return (
-    <section className="relative overflow-hidden rounded-[24px] border border-dashed border-slate-200 bg-white px-6 py-12 text-center sm:px-10">
-      <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-blue-50/80 blur-3xl" />
-      <div className="pointer-events-none absolute -bottom-16 -left-12 h-40 w-40 rounded-full bg-indigo-50/70 blur-3xl" />
+    <section className="rounded-xl border border-[#dbe9f8] bg-white px-6 py-12 text-center sm:px-10">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-[#dbe9f8] bg-[#F5FAFF] text-[#2563EB]">
+        <Inbox size={22} strokeWidth={1.8} aria-hidden="true" />
+      </div>
 
-      <div className="relative">
-        <div className="mx-auto flex h-[68px] w-[68px] items-center justify-center rounded-2xl border border-blue-100 bg-gradient-to-br from-blue-50 to-indigo-50 shadow-sm">
-          <Inbox size={31} strokeWidth={1.8} className="text-blue-700" />
-        </div>
+      <h2 className="mt-4 text-lg font-semibold tracking-tight text-[#08152F]">
+        {title}
+      </h2>
 
-        <h2 className="mt-5 text-xl font-bold tracking-tight text-slate-950">
-          {title}
-        </h2>
+      <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-600">
+        {message}
+      </p>
 
-        <p className="mx-auto mt-2 max-w-md text-sm leading-7 text-slate-500">
-          {message}
-        </p>
+      {action && <div className="mt-6 flex justify-center">{action}</div>}
 
-        {action && (
-          <div className="mt-6 flex justify-center">
-            {action}
-          </div>
-        )}
-
-        <div className="mt-7 flex items-center justify-center gap-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-          <Sparkles size={13} className="text-blue-500" />
-          DevDNA Workspace
-        </div>
+      <div className="mt-6 font-mono text-[10px] uppercase tracking-[0.17em] text-slate-400">
+        DevDNA Workspace
       </div>
     </section>
   );
@@ -195,24 +181,44 @@ export function NotFoundState({
   action,
 }) {
   return (
-    <section className="rounded-[24px] border border-slate-200 bg-white px-6 py-12 text-center shadow-sm sm:px-10">
-      <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-50 text-slate-400">
-        <FileSearch size={30} strokeWidth={1.7} />
+    <section className="rounded-xl border border-[#dbe9f8] bg-white px-6 py-12 text-center sm:px-10">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-[#dbe9f8] bg-[#F5FAFF] text-slate-500">
+        <FileSearch size={22} strokeWidth={1.7} aria-hidden="true" />
       </div>
 
-      <h2 className="mt-5 text-xl font-bold text-slate-950">
-        {title}
-      </h2>
+      <h2 className="mt-4 text-lg font-semibold text-[#08152F]">{title}</h2>
 
-      <p className="mx-auto mt-2 max-w-md text-sm leading-7 text-slate-500">
+      <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-600">
         {message}
       </p>
 
-      {action && (
-        <div className="mt-6 flex justify-center">
-          {action}
-        </div>
-      )}
+      {action && <div className="mt-6 flex justify-center">{action}</div>}
     </section>
+  );
+}
+
+export function StatusNotice({ variant = "info", title, message }) {
+  const isSuccess = variant === "success";
+  const Icon = isSuccess ? CheckCircle2 : Info;
+
+  return (
+    <div
+      role="status"
+      className={`flex items-start gap-3 rounded-xl border px-4 py-3 text-sm ${
+        isSuccess
+          ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+          : "border-[#dbe9f8] bg-[#F5FAFF] text-[#08152F]"
+      }`}
+    >
+      <Icon
+        size={17}
+        className={`mt-0.5 shrink-0 ${isSuccess ? "text-emerald-600" : "text-[#2563EB]"}`}
+        aria-hidden="true"
+      />
+      <div className="min-w-0">
+        {title && <p className="font-semibold">{title}</p>}
+        {message && <p className="text-xs leading-5 text-slate-600">{message}</p>}
+      </div>
+    </div>
   );
 }

@@ -1,17 +1,19 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
+import DocumentTitle from "./components/DocumentTitle";
 import ScrollToTop from "./components/ScrollToTop";
 import { Skeleton } from "./components/UIStates";
 import AboutPage from "./pages/AboutPage";
 import ComparePage from "./pages/ComparePage";
 import DashboardPage from "./pages/DashboardPage";
-import HomePage from "./pages/HomePage";
+import HomePage from "./pages/HomeHeadPage";
 
 const RepositoryPage = lazy(() => import("./pages/RepositoryPage"));
 
 export default function App() {
   return (
     <>
+      <DocumentTitle />
       <ScrollToTop />
       <Routes>
         <Route path="/" element={<HomePage />} />

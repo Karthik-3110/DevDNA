@@ -496,16 +496,16 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
   }, [conversations, activeId]);
 
   return (
-    <section className="mt-6 overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
+    <section className="mt-6 overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
       <div className="flex h-[680px] flex-col lg:flex-row">
         {/* Conversation History Sidebar */}
         {sidebarOpen && (
-          <aside className="flex w-full shrink-0 flex-col border-b border-slate-200 bg-slate-50/80 lg:w-72 lg:border-b-0 lg:border-r">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 p-3.5">
+          <aside className="flex w-full shrink-0 flex-col border-b border-[#dbe9f8] bg-[#F5FAFF] lg:w-72 lg:border-b-0 lg:border-r">
+            <div className="flex items-center justify-between gap-2 border-b border-[#dbe9f8] p-3.5">
               <button
                 type="button"
                 onClick={handleNewChat}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#0B1735] px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#06BCD4] hover:text-[#08152F]"
               >
                 <Plus size={15} />
                 New Chat
@@ -683,7 +683,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
               </div>
             ) : messages.length === 0 ? (
               <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0B1735] to-blue-700 text-white shadow-md">
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#08152F] text-[#06BCD4]">
                   <Sparkles size={22} />
                 </div>
                 <h4 className="mt-4 text-lg font-extrabold text-slate-900">
@@ -713,16 +713,16 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
                     className={`flex gap-3 ${msg.role === "user" ? "justify-end" : "justify-start"}`}
                   >
                     {msg.role === "assistant" && (
-                      <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#0B1735] to-blue-700 text-white shadow-xs">
+                      <div className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#08152F] text-[#06BCD4]">
                         <Bot size={16} />
                       </div>
                     )}
 
                     <div
-                      className={`max-w-[85%] rounded-2xl px-4 py-3 ${
+                      className={`max-w-[85%] rounded-xl px-4 py-3 ${
                         msg.role === "user"
-                          ? "bg-[#0B1735] text-white shadow-xs"
-                          : "border border-slate-200/80 bg-slate-50/60 text-slate-800"
+                          ? "bg-[#08152F] text-white"
+                          : "border border-[#dbe9f8] bg-[#F5FAFF]/70 text-[#08152F]"
                       }`}
                     >
                       {msg.role === "user" ? (
@@ -782,7 +782,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
                 onClick={() => sendMessage()}
                 disabled={!input.trim() || streaming}
                 aria-label="Send message"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-[#0B1735] px-4 text-xs font-bold text-white shadow-xs transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#06BCD4] hover:text-[#08152F] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {streaming ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
                 <span>Send</span>

@@ -21,9 +21,9 @@ function FileIcon({ name = "" }) {
   const extension = name.split(".").pop()?.toLowerCase();
 
   return CODE_EXTENSIONS.has(extension) ? (
-    <FileCode2 size={16} className="shrink-0 text-blue-400" />
+    <FileCode2 size={15} className="shrink-0 text-[#06BCD4]" />
   ) : (
-    <FileText size={16} className="shrink-0 text-slate-400" />
+    <FileText size={15} className="shrink-0 text-slate-400" />
   );
 }
 
@@ -53,8 +53,8 @@ function TreeItems({
             <div
               className={`group flex min-w-0 items-center rounded-lg transition-colors duration-150 ${
                 isSelected
-                  ? "bg-blue-500/20 text-white ring-1 ring-inset ring-blue-400/20"
-                  : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
+                  ? "bg-[#10265D] text-white ring-1 ring-inset ring-[#06BCD4]/40"
+                  : "text-slate-300 hover:bg-[#0c1b38] hover:text-white"
               }`}
             >
               <button
@@ -92,13 +92,13 @@ function TreeItems({
                 {isLoading ? (
                   <LoaderCircle
                     size={14}
-                    className="ml-1 shrink-0 animate-spin text-blue-300"
+                    className="ml-1 shrink-0 animate-spin text-[#06BCD4]"
                     aria-label="Loading folder"
                   />
                 ) : !isDirectory && preview?.supported ? (
                   <Eye
                     size={13}
-                    className="ml-1 shrink-0 text-blue-300"
+                    className="ml-1 shrink-0 text-[#06BCD4]"
                     aria-label="Preview supported"
                   />
                 ) : null}

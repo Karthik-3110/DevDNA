@@ -7,7 +7,7 @@ export default function SiteLayout({
   showFooter = true,
 }) {
   return (
-    <div className="relative flex min-h-screen flex-col overflow-x-clip bg-slate-50 text-slate-900">
+    <div className="relative flex min-h-screen flex-col overflow-x-clip bg-[#f5faff] text-[#09152f]">
 
       {/* Navigation */}
       <div className="relative z-50 shrink-0">
@@ -15,7 +15,7 @@ export default function SiteLayout({
       </div>
 
       {/* Main Content */}
-      <main className="relative isolate flex-1 pt-[88px] sm:pt-[92px]">
+      <main className="relative isolate flex-1 pt-[76px]">
         {/* Subtle background accents */}
         <div
           aria-hidden="true"

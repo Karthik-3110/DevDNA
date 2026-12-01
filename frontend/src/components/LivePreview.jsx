@@ -596,7 +596,7 @@ export default function LivePreview({
         )}
 
         {/* Preview surface */}
-        <section className={`min-w-0 w-full overflow-hidden rounded-[22px] border border-slate-200 bg-white shadow-[0_8px_28px_rgba(15,23,42,0.05)] ${embedded || fullscreen ? "flex min-h-0 flex-1 flex-col" : ""}`}>
+        <section className={`min-w-0 w-full overflow-hidden rounded-xl border border-[#dbe9f8] bg-white ${embedded || fullscreen ? "flex min-h-0 flex-1 flex-col" : ""}`}>
           {frameError && (
             <RuntimeErrorPanel
               error={frameError}
@@ -821,16 +821,16 @@ function PreviewUnavailable({
   onOpenCode,
 }) {
   return (
-    <div className="flex min-h-[420px] flex-col items-center justify-center rounded-[24px] border border-slate-200 bg-white px-6 py-12 text-center shadow-sm">
-      <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-50 text-amber-600">
-        <AlertTriangle size={28} />
+    <div className="flex min-h-[420px] flex-col items-center justify-center rounded-xl border border-[#dbe9f8] bg-white px-6 py-12 text-center">
+      <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-amber-600">
+        <AlertTriangle size={24} />
       </div>
 
-      <h3 className="mt-5 text-lg font-bold text-slate-900">
+      <h3 className="mt-4 text-lg font-semibold text-[#08152F]">
         Preview unavailable
       </h3>
 
-      <p className="mt-2 max-w-md text-sm leading-7 text-slate-500">
+      <p className="mt-2 max-w-md text-sm leading-6 text-slate-600">
         {capability.reason}
       </p>
 
@@ -838,7 +838,7 @@ function PreviewUnavailable({
         <button
           type="button"
           onClick={onOpenCode}
-          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-xs font-bold text-white transition hover:bg-blue-700"
+          className="mt-6 inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#06BCD4] hover:text-[#08152F]"
         >
           <Code2 size={15} />
           Open code

@@ -1,6 +1,11 @@
-
-import { ArrowUpRight, Github, GitCompareArrows, Home, Info } from "lucide-react";
-import { NavLink } from "react-router-dom";
+import {
+  ArrowUpRight,
+  Github,
+  GitCompareArrows,
+  Home,
+  Info,
+} from "lucide-react";
+import { Link, NavLink } from "react-router-dom";
 import BrandLogo from "./BrandLogo";
 
 const footerLinks = [
@@ -9,76 +14,54 @@ const footerLinks = [
   { label: "About", to: "/about", icon: Info },
 ];
 
-const footerLinkClass =
-  "group inline-flex w-fit items-center gap-2 text-sm font-medium text-blue-100/65 transition-all duration-300 hover:translate-x-1 hover:text-white motion-reduce:transition-none motion-reduce:hover:translate-x-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-300 focus-visible:ring-offset-4 focus-visible:ring-offset-[#0b1537]";
+const linkClass =
+  "group inline-flex w-fit items-center gap-2.5 text-sm text-slate-300 transition-all duration-200 hover:translate-x-1 hover:text-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 focus-visible:ring-offset-4 focus-visible:ring-offset-[#08152f] motion-reduce:transition-none motion-reduce:hover:translate-x-0";
 
 export default function Footer() {
   return (
-    <footer className="relative isolate overflow-hidden border-t border-white/10 bg-gradient-to-br from-[#091540] via-[#10265d] to-[#173776] text-blue-100">
-
-      {/* Background accents */}
+    <footer className="relative isolate w-full overflow-hidden border-t border-white/10 bg-[#08152f] text-white">
+      {/* Subtle ambient details */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -right-32 -top-40 -z-10 h-96 w-96 rounded-full bg-blue-500/20 blur-[100px]"
+        className="pointer-events-none absolute -right-32 -top-44 h-96 w-96 rounded-full bg-blue-600/15 blur-[110px]"
       />
-
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -bottom-48 left-1/4 -z-10 h-96 w-96 rounded-full bg-indigo-500/20 blur-[110px]"
+        className="pointer-events-none absolute -bottom-48 left-[28%] h-96 w-96 rounded-full bg-cyan-500/10 blur-[120px]"
       />
-
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 -z-10 h-px bg-gradient-to-r from-transparent via-blue-300/50 to-transparent"
+        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-cyan-400/60 to-transparent"
       />
 
-      <div className="mx-auto max-w-7xl px-5 py-14 sm:px-8 lg:px-10 lg:py-16">
+      <div className="relative mx-auto max-w-[1500px] px-5 pb-7 pt-9 sm:px-8 sm:pt-11 lg:px-12 lg:pt-12">
+        {/* Brand row */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-7">
+          <Link
+            to="/"
+            aria-label="DevDNA home"
+            className="group inline-flex items-center gap-3 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+          >
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-300/25 bg-white/[0.06] p-2 transition-all duration-300 group-hover:-rotate-3 group-hover:border-cyan-300/60 group-hover:bg-white/10">
+              <BrandLogo className="h-full w-full object-contain" />
+            </span>
+            <span className="text-lg font-bold tracking-tight text-white">
+              Dev<span className="text-cyan-400">DNA</span>
+            </span>
+          </Link>
 
-        {/* Main footer */}
-        <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-[1.5fr_0.7fr_0.8fr] lg:gap-16">
+          <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-slate-500">
+            Public profile intelligence
+          </span>
+        </div>
 
-          {/* Brand */}
-          <div className="max-w-md">
-            <NavLink
-              to="/"
-              aria-label="DevDNA home"
-              className={`group inline-flex items-center gap-3 rounded-xl ${footerLinkClass}`}
-            >
-              <span className="flex h-12 w-12 items-center justify-center rounded-xl border border-blue-300/25 bg-white/[0.07] p-2 shadow-lg shadow-black/10 transition-all duration-300 group-hover:rotate-3 group-hover:border-blue-300/60 group-hover:bg-white/15">
-                <BrandLogo className="h-full w-full object-contain" />
-              </span>
-
-              <span className="text-xl font-extrabold tracking-tight text-white">
-                Dev<span className="font-mono text-[#91aaff]">DNA</span>
-              </span>
-            </NavLink>
-
-            <p className="mt-6 max-w-sm text-sm leading-7 text-blue-100/65">
-              Explore GitHub profiles, discover repositories and understand
-              the code and technologies behind a developer's work.
-            </p>
-
-            <a
-              href="https://github.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="group mt-6 inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.06] px-4 py-2.5 text-xs font-semibold text-blue-100/80 transition-all duration-300 hover:-translate-y-0.5 hover:border-blue-300/40 hover:bg-white/10 hover:text-white hover:shadow-lg hover:shadow-blue-950/20"
-            >
-              <Github size={16} />
-              Explore on GitHub
-              <ArrowUpRight
-                size={14}
-                className="transition-transform duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
-              />
-            </a>
-          </div>
-
+        {/* Main footer columns */}
+        <div className="grid gap-10 py-9 sm:grid-cols-2 lg:grid-cols-[0.8fr_1fr_1.15fr] lg:gap-14 lg:py-10">
           {/* Navigation */}
           <div>
-            <p className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-blue-300">
+            <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-cyan-400">
               Navigate
             </p>
-
             <nav
               className="mt-6 flex flex-col items-start gap-4"
               aria-label="Footer navigation"
@@ -88,11 +71,12 @@ export default function Footer() {
                   key={label}
                   to={to}
                   end={to === "/"}
-                  className={footerLinkClass}
+                  className={linkClass}
                 >
                   <Icon
-                    size={16}
-                    className="text-blue-300/70 transition-colors duration-300 group-hover:text-blue-200"
+                    size={17}
+                    className="text-blue-300/80 transition-colors group-hover:text-cyan-300"
+                    aria-hidden="true"
                   />
                   {label}
                 </NavLink>
@@ -102,36 +86,54 @@ export default function Footer() {
 
           {/* Product information */}
           <div>
-            <p className="text-[10px] font-extrabold uppercase tracking-[0.2em] text-blue-300">
+            <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-cyan-400">
               Explore DevDNA
             </p>
-
-            <div className="mt-6 space-y-4 text-sm text-blue-100/65">
-              <p className="leading-6">
-                Understand developer profiles.
-              </p>
-              <p className="leading-6">
-                Browse repositories and source files.
-              </p>
-              <p className="leading-6">
-                Explore languages and technical focus.
-              </p>
+            <div className="mt-6 space-y-4 text-sm leading-6 text-slate-300">
+              <p>Understand developer profiles.</p>
+              <p>Browse repositories and source files.</p>
+              <p>Explore languages and technical focus.</p>
             </div>
+            <a
+              href="https://github.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-6 inline-flex items-center gap-2 text-sm font-semibold text-cyan-300 transition-colors hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              <Github size={16} aria-hidden="true" />
+              Explore on GitHub
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </a>
+          </div>
+
+          {/* CTA panel */}
+          <div className="rounded-2xl border border-white/10 bg-gradient-to-br from-white/[0.08] to-white/[0.03] p-6 shadow-xl shadow-black/10 transition-all duration-300 hover:border-cyan-300/25 hover:bg-white/[0.07] sm:p-7">
+            <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-cyan-400">
+              Built for exploration
+            </p>
+            <h3 className="mt-4 max-w-md text-xl font-semibold leading-snug tracking-tight text-white sm:text-2xl">
+              Go beyond the profile. Get closer to the code.
+            </h3>
+            <p className="mt-3 text-sm leading-6 text-slate-300">
+              Start with a GitHub username and explore the projects behind it.
+            </p>
+            <Link
+              to="/"
+              className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-cyan-300 transition-all duration-200 hover:gap-3 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+            >
+              Explore DevDNA
+              <ArrowUpRight size={16} aria-hidden="true" />
+            </Link>
           </div>
         </div>
 
-        {/* Bottom footer */}
-        <div className="mt-14 flex flex-col gap-4 border-t border-white/10 pt-6 sm:flex-row sm:items-center sm:justify-between">
-
-          <p className="text-xs font-medium text-blue-100/45">
-            © {new Date().getFullYear()} DevDNA. All rights reserved.
-          </p>
-
-          <div className="flex items-center gap-2 text-xs font-medium text-blue-100/60">
-            <span className="h-1.5 w-1.5 rounded-full bg-blue-400" />
+        {/* Bottom line */}
+        <div className="flex flex-col gap-3 border-t border-white/10 pt-5 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between">
+          <p>© {new Date().getFullYear()} DevDNA. All rights reserved.</p>
+          <p className="inline-flex items-center gap-2">
+            <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />
             Built for developers, by developers.
-          </div>
-
+          </p>
         </div>
       </div>
     </footer>

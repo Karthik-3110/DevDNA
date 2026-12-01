@@ -1,19 +1,19 @@
 import {
   Activity,
+  ArrowUpRight,
   BarChart3,
   CalendarDays,
   ChevronDown,
   Code2,
   ExternalLink,
   FolderGit2,
-  GitBranch,
   Search,
   SlidersHorizontal,
   Star,
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Cell,
   Pie,
@@ -34,12 +34,12 @@ import {
 import { fetchProfileCard, fetchRepositories } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
 
-const COLORS = ["#174A91", "#2563EB", "#4388F5", "#75AEFA", "#A8CEFF"];
-const COLOR_MARKERS = ["bg-[#174A91]", "bg-[#2563EB]", "bg-[#4388F5]", "bg-[#75AEFA]", "bg-[#A8CEFF]"];
+const COLORS = ["#08152F", "#174A91", "#2563EB", "#06BCD4", "#93C5FD"];
+const COLOR_MARKERS = ["bg-[#08152F]", "bg-[#174A91]", "bg-[#2563EB]", "bg-[#06BCD4]", "bg-[#93C5FD]"];
 const PANEL =
-  "rounded-2xl border border-slate-200/90 bg-white shadow-[0_5px_24px_rgba(15,35,70,0.045)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_16px_36px_rgba(37,99,235,0.08)] motion-reduce:transition-none";
-const EYEBROW = "text-[10px] font-bold uppercase tracking-[0.19em] text-blue-700";
-const DASHBOARD_SECTIONS = new Set(["overview", "repositories", "activity"]);
+  "rounded-2xl border border-[#d9e5f2] bg-white shadow-[0_4px_18px_rgba(8,21,47,0.045)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_14px_30px_rgba(8,21,47,0.075)] motion-reduce:transition-none";
+const EYEBROW = "text-[10px] font-bold uppercase tracking-[0.19em] text-[#174A91]";
+const DASHBOARD_SECTIONS = new Set(["overview", "repositories", "activity", "languages"]);
 
 const sorters = {
   updated: (a, b) => new Date(b.updatedAt || b.updated_at || 0) - new Date(a.updatedAt || a.updated_at || 0),
@@ -90,6 +90,60 @@ export default function DashboardPage() {
   const [language, setLanguage] = useState("All");
   const [sort, setSort] = useState("updated");
   const [whyOpen, setWhyOpen] = useState(false);
+  const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [quickUsername, setQuickUsername] = useState("");
+  const [quickSearchError, setQuickSearchError] = useState("");
+  const quickSearchInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!quickSearchOpen) return undefined;
+    const focusTimer = window.setTimeout(() => {
+      quickSearchInputRef.current?.focus();
+    }, 20);
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        setQuickSearchOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [quickSearchOpen]);
+
+  const handleQuickSearchSubmit = (event) => {
+    event.preventDefault();
+    const clean = quickUsername.trim().replace(/^@/, "");
+    if (!clean) {
+      setQuickSearchError("Please enter a GitHub username.");
+      return;
+    }
+    if (!/^[a-zA-Z0-9-]+$/.test(clean)) {
+      setQuickSearchError("Please enter a valid GitHub username.");
+      return;
+    }
+    setQuickSearchError("");
+    setQuickSearchOpen(false);
+    setQuickUsername("");
+    navigate(`/dashboard?user=${encodeURIComponent(clean)}`);
+  };
+
+  useEffect(() => {
+    if (profile?.syncStatus !== "syncing") return undefined;
+    let live = true;
+    const timer = window.setTimeout(() => {
+      fetchProfileCard(selectedUser, { force: true })
+        .then((fresh) => {
+          if (live && fresh) setProfile(fresh);
+        })
+        .catch(() => {});
+    }, 2500);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [profile?.syncStatus, selectedUser]);
 
   useEffect(() => {
     let live = true;
@@ -248,8 +302,10 @@ export default function DashboardPage() {
 
   return (
     <SiteLayout showFooter={false}>
-      <div className="min-h-[calc(100vh-80px)] bg-[radial-gradient(ellipse_at_top_left,_rgba(219,234,254,0.65),_transparent_38%),linear-gradient(180deg,#f7faff_0%,#f2f6fc_100%)]">
-        <div className="mx-auto flex max-w-[1600px] flex-col items-start gap-5 px-3 pt-2 pb-5 sm:px-5 sm:pt-3 lg:flex-row lg:gap-7 lg:px-6 lg:pt-4 lg:pb-7">
+      {/* Break out of SiteLayout's centered content wrapper so the dashboard
+          can use the full viewport width and begin directly below the navbar. */}
+      <div className="relative left-1/2 -mt-6 w-screen max-w-[100vw] -translate-x-1/2 overflow-x-clip bg-[#f5faff]">
+        <div className="flex min-h-[calc(100svh-80px)] w-full flex-col items-start gap-0 lg:flex-row">
           <DashboardSidebar
             activeSection={activeSection}
             onChange={changeSection}
@@ -259,15 +315,15 @@ export default function DashboardPage() {
             displayName={profile?.name}
           />
 
-          <main id="main-content" className="w-full min-w-0 flex-1">
-            <div className="mb-5 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <main id="main-content" className="w-full min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-5 lg:px-7 lg:py-6">
+            <div className="mb-5 flex flex-col justify-between gap-4 border-b border-[#d9e5f2] pb-5 sm:flex-row sm:items-end">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="h-1.5 w-6 rounded-full bg-gradient-to-r from-blue-600 to-indigo-500" />
+                  <span className="h-1 w-7 rounded-full bg-[#06BCD4]" />
                   <p className={EYEBROW}>Developer intelligence</p>
                 </div>
-                <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">
-                  Developer dashboard
+                <h1 className="mt-2 text-2xl font-bold tracking-tight text-[#08152f] sm:text-3xl">
+                  Developer overview
                 </h1>
                 <p className="mt-1 text-sm text-slate-500">
                   Public GitHub profile analysis for{" "}
@@ -281,14 +337,71 @@ export default function DashboardPage() {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => navigate("/")}
-                className="inline-flex w-fit shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:text-blue-700 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
-              >
-                <Search size={16} />
-                Search another user
-              </button>
+              <div className="flex w-full flex-col gap-1.5 sm:w-auto sm:items-end">
+                {!quickSearchOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickUsername("");
+                      setQuickSearchError("");
+                      setQuickSearchOpen(true);
+                    }}
+                    className="inline-flex w-fit shrink-0 items-center gap-2 rounded-lg border border-[#cbd9e9] bg-white px-4 py-2.5 text-sm font-semibold text-[#08152f] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4] focus-visible:ring-offset-2"
+                  >
+                    <Search size={16} aria-hidden="true" />
+                    Search another user
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={handleQuickSearchSubmit}
+                    noValidate
+                    className="flex h-11 w-full items-center gap-2 rounded-lg border border-[#cbd9e9] bg-white px-3 transition-colors focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#06BCD4]/20 sm:w-[320px]"
+                  >
+                    <Search size={16} className="shrink-0 text-[#2563EB]" aria-hidden="true" />
+                    <input
+                      ref={quickSearchInputRef}
+                      id="quick-user-search-input"
+                      type="text"
+                      value={quickUsername}
+                      onChange={(event) => {
+                        setQuickUsername(event.target.value);
+                        if (quickSearchError) setQuickSearchError("");
+                      }}
+                      placeholder="GitHub username"
+                      aria-label="Search GitHub username"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      aria-invalid={Boolean(quickSearchError)}
+                      aria-describedby={quickSearchError ? "quick-user-search-error" : undefined}
+                      className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-[#08152f] outline-none placeholder:text-slate-400 focus:outline-none focus:ring-0"
+                    />
+                    <button
+                      type="submit"
+                      aria-label="Search"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white transition-colors hover:bg-[#08152f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
+                    >
+                      <ArrowUpRight size={15} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickSearchOpen(false);
+                        setQuickSearchError("");
+                      }}
+                      aria-label="Close search"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-[#08152f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  </form>
+                )}
+                {quickSearchOpen && quickSearchError && (
+                  <p id="quick-user-search-error" role="alert" className="text-xs font-medium text-red-600">
+                    {quickSearchError}
+                  </p>
+                )}
+              </div>
             </div>
 
             {loading ? <DashboardLoading /> : content}
@@ -387,11 +500,11 @@ function ProfileCard({ profile }) {
   const displayName = profile.name || profile.username || "GitHub developer";
 
   return (
-    <section className="group relative overflow-hidden rounded-2xl border border-blue-100/90 bg-white p-5 shadow-[0_8px_30px_rgba(15,35,70,0.045)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_16px_38px_rgba(37,99,235,0.09)] sm:p-6">
-      <div className="pointer-events-none absolute -right-16 -top-24 h-64 w-64 rounded-full bg-gradient-to-br from-blue-100/80 to-indigo-100/40 blur-3xl transition-transform duration-700 group-hover:scale-125" />
+    <section className="group relative overflow-hidden rounded-2xl border border-[#d9e5f2] border-t-2 border-t-[#06BCD4] bg-white p-5 shadow-[0_6px_24px_rgba(8,21,47,0.05)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_14px_32px_rgba(8,21,47,0.08)] sm:p-6">
+      <div className="pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-[#dff6fc] opacity-70 blur-3xl transition-transform duration-700 group-hover:scale-125" />
       <div className="relative flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
         <div className="flex min-w-0 items-center gap-4">
-          <div className="h-[76px] w-[76px] shrink-0 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 p-[2px] shadow-lg shadow-blue-700/15 transition-transform duration-300 group-hover:rotate-2 group-hover:scale-[1.03]">
+          <div className="h-[76px] w-[76px] shrink-0 rounded-2xl bg-[#08152f] p-[2px] shadow-md shadow-blue-950/10 transition-transform duration-300 group-hover:scale-[1.03]">
             <div className="h-full w-full overflow-hidden rounded-[14px] bg-white">
               {profile.avatar && !avatarFailed ? (
                 <img
@@ -408,13 +521,50 @@ function ProfileCard({ profile }) {
 
           <div className="min-w-0">
             <p className={EYEBROW}>Developer profile</p>
-            <h2 className="mt-1 truncate text-xl font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+            <h2 className="mt-1 truncate text-xl font-extrabold tracking-tight text-[#08152f] sm:text-2xl">
               {displayName}
             </h2>
             <p className="mt-0.5 text-sm font-medium text-slate-500">@{profile.username}</p>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600">
               {profile.bio || "No public bio available for this GitHub profile."}
             </p>
+            {(profile.blog || (profile.socialAccounts && profile.socialAccounts.length > 0)) && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {profile.blog && (
+                  <a
+                    href={profile.blog}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#dbe9f8] bg-[#F5FAFF] px-2.5 py-1 text-xs font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:text-[#2563EB]"
+                  >
+                    Website
+                    <ExternalLink size={11} />
+                  </a>
+                )}
+                {(profile.socialAccounts || []).map((account, idx) => {
+                  const label =
+                    account.provider === "linkedin" || /linkedin\.com/i.test(account.url)
+                      ? "LinkedIn"
+                      : account.provider === "twitter" || /twitter\.com|x\.com/i.test(account.url)
+                      ? "X / Twitter"
+                      : account.provider
+                      ? account.provider.charAt(0).toUpperCase() + account.provider.slice(1)
+                      : "Social";
+                  return (
+                    <a
+                      key={`${account.url}-${idx}`}
+                      href={account.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#dbe9f8] bg-[#F5FAFF] px-2.5 py-1 text-xs font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:text-[#2563EB]"
+                    >
+                      {label}
+                      <ExternalLink size={11} />
+                    </a>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 
@@ -423,7 +573,7 @@ function ProfileCard({ profile }) {
             href={profile.profileUrl}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex w-fit shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-[#174A91] to-blue-600 px-4 py-2.5 text-sm font-bold text-white shadow-md shadow-blue-700/15 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-blue-700/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            className="inline-flex w-fit shrink-0 items-center gap-2 rounded-lg bg-[#08152f] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:bg-[#174A91] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4] focus-visible:ring-offset-2"
           >
             GitHub profile
             <ExternalLink size={15} />
@@ -443,7 +593,7 @@ function ProfileInitial({ name }) {
     .join("")
     .toUpperCase();
   return (
-    <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#10265d] to-indigo-700 text-xl font-extrabold text-white">
+    <span className="flex h-full w-full items-center justify-center bg-[#08152f] text-xl font-bold text-white">
       {initials || "GH"}
     </span>
   );
@@ -451,10 +601,10 @@ function ProfileInitial({ name }) {
 
 function StatCard({ icon: Icon, label, value, index }) {
   const accents = [
-    "from-blue-600 to-sky-400",
-    "from-indigo-600 to-blue-500",
-    "from-sky-600 to-cyan-400",
-    "from-[#174A91] to-indigo-500",
+    "from-[#08152f] to-[#174A91]",
+    "from-[#174A91] to-[#2563EB]",
+    "from-[#0284c7] to-[#06BCD4]",
+    "from-[#2563EB] to-[#06BCD4]",
   ];
   const accent = accents[index % accents.length];
 
@@ -472,7 +622,7 @@ function StatCard({ icon: Icon, label, value, index }) {
       <p className="relative mt-5 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-500">
         {label}
       </p>
-      <p className="relative mt-1 text-2xl font-extrabold tracking-tight text-slate-950 tabular-nums">
+      <p className="relative mt-1 text-2xl font-extrabold tracking-tight text-[#08152f] tabular-nums">
         {formatMetricValue(value)}
       </p>
       <div className="relative mt-4 h-1 overflow-hidden rounded-full bg-slate-100">
@@ -484,7 +634,7 @@ function StatCard({ icon: Icon, label, value, index }) {
 
 function ProgressBar({ value, color = "blue" }) {
   const percentage = Math.max(0, Math.min(100, number(value)));
-  const fillClass = color === "indigo" ? "fill-indigo-600" : "fill-blue-600";
+  const fillClass = color === "cyan" ? "fill-cyan-500" : "fill-blue-600";
   return (
     <div className="h-2 overflow-hidden rounded-full bg-slate-100">
       <svg viewBox="0 0 100 8" preserveAspectRatio="none" className="h-full w-full">
@@ -509,11 +659,11 @@ function DnaPanel({ profile, open, setOpen }) {
   return (
     <section className={`${PANEL} group relative overflow-hidden p-5 sm:p-6`}>
       <div className="pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-blue-100/60 blur-3xl transition-transform duration-700 group-hover:scale-125" />
-      <div className="pointer-events-none absolute left-0 top-0 h-1 w-0 bg-gradient-to-r from-blue-700 via-indigo-500 to-sky-400 transition-all duration-500 group-hover:w-full" />
+      <div className="pointer-events-none absolute left-0 top-0 h-1 w-0 bg-gradient-to-r from-[#08152f] via-[#2563EB] to-[#06BCD4] transition-all duration-500 group-hover:w-full" />
 
       <div className="relative">
         <p className={EYEBROW}>Developer DNA</p>
-        <h2 className="mt-2 text-xl font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+        <h2 className="mt-2 text-xl font-extrabold tracking-tight text-[#08152f] sm:text-2xl">
           {profile.engineeringDNA || "Developer profile"}
         </h2>
         <p className="mt-2 text-sm text-slate-500">
@@ -548,7 +698,7 @@ function DnaPanel({ profile, open, setOpen }) {
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-controls="dna-explanation"
-        className="mt-5 inline-flex items-center gap-2 rounded-lg py-1 text-sm font-bold text-blue-700 transition-colors hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+        className="mt-5 inline-flex items-center gap-2 rounded-lg py-1 text-sm font-bold text-blue-700 transition-colors hover:text-[#06BCD4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
       >
         How is this classified?
         <ChevronDown size={16} className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
@@ -559,7 +709,7 @@ function DnaPanel({ profile, open, setOpen }) {
         className={`grid transition-all duration-300 ease-out ${open ? "mt-3 grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}
       >
         <div className="overflow-hidden">
-          <p className="rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50 to-indigo-50/60 p-4 text-sm leading-6 text-slate-600">
+          <p className="rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50 to-cyan-50/70 p-4 text-sm leading-6 text-slate-600">
             This classification is based on the available repository and language analysis. {evidence.length
               ? `The strongest reported languages are ${evidence.map((item) => `${item.name} (${number(item.percentage)}%)`).join(", ")}.`
               : "No public repository language breakdown was reported."} It should be treated as a summary of available public data, not a complete measure of a developer's abilities.
@@ -580,11 +730,11 @@ function LanguageSummary({ profile }) {
 
   return (
     <section className={`${PANEL} group relative overflow-hidden p-5 sm:p-6`}>
-      <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-indigo-100/60 blur-3xl transition-transform duration-700 group-hover:scale-125" />
+      <div className="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-cyan-100/50 blur-3xl transition-transform duration-700 group-hover:scale-125" />
       <div className="relative flex items-start justify-between gap-4">
         <div>
           <p className={EYEBROW}>Language distribution</p>
-          <h2 className="mt-2 text-xl font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+          <h2 className="mt-2 text-xl font-extrabold tracking-tight text-[#08152f] sm:text-2xl">
             Technology mix
           </h2>
         </div>
@@ -598,7 +748,7 @@ function LanguageSummary({ profile }) {
           <div className="relative mt-2 h-52">
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
               <div className="flex h-24 w-24 flex-col items-center justify-center rounded-full border border-slate-200 bg-white shadow-[0_6px_20px_rgba(37,99,235,0.08)] transition-transform duration-300 group-hover:scale-105">
-                <span className="text-xl font-extrabold tabular-nums text-slate-950">
+                <span className="text-xl font-extrabold tabular-nums text-[#08152f]">
                   {activeItem ? `${activeItem.percentage}%` : `${displayedShare}%`}
                 </span>
                 <span className="mt-0.5 max-w-[70px] truncate text-[9px] font-bold uppercase tracking-wider text-slate-400">
@@ -687,87 +837,142 @@ function Repositories({
   }
 
   const hasFilters = Boolean(query || language !== "All");
+  const totalStars = repositories.reduce(
+    (sum, repo) => sum + number(repo.stars ?? repo.stargazers_count),
+    0
+  );
 
   return (
-    <section>
-      <div className={`${PANEL} mb-5 p-4`}>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className={EYEBROW}>Repository explorer</p>
-            <h2 className="mt-1 text-lg font-bold text-slate-900">Find a project</h2>
+    <section className="space-y-6">
+      {/* Editorial Header + Search Controls */}
+      <div className="overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
+        <div className="grid border-b border-[#dbe9f8] lg:grid-cols-[1.2fr_0.8fr]">
+          <div className="bg-[#08152F] px-6 py-6 text-white sm:px-8">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#06BCD4]">
+              01 / Repository Explorer
+            </p>
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+              Explore repositories
+            </h2>
+            <p className="mt-1.5 max-w-xl text-sm leading-6 text-blue-100/75">
+              Search, filter by language, and sort public repositories to inspect their source code and architecture.
+            </p>
           </div>
-          <span className="rounded-full bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-600">
-            {repositories.length} of {total} repositories
-          </span>
+
+          <div className="grid grid-cols-2 divide-x divide-[#dbe9f8] bg-[#F5FAFF]">
+            <div className="flex flex-col justify-center px-6 py-5">
+              <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#2563EB]">
+                Showing
+              </span>
+              <p className="mt-1.5 text-2xl font-semibold tracking-tight text-[#08152F] sm:text-3xl">
+                {repositories.length}
+                <span className="ml-1.5 font-mono text-sm font-normal text-slate-400">
+                  / {total}
+                </span>
+              </p>
+              <span className="mt-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                Repositories
+              </span>
+            </div>
+
+            <div className="flex flex-col justify-center px-6 py-5">
+              <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#2563EB]">
+                Visible Stars
+              </span>
+              <p className="mt-1.5 text-2xl font-semibold tracking-tight text-[#08152F] sm:text-3xl">
+                {totalStars.toLocaleString()}
+              </p>
+              <span className="mt-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                Across results
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_190px_190px]">
-          <label className="group/search flex min-w-0 items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition-all duration-200 focus-within:border-blue-400 focus-within:bg-white focus-within:ring-4 focus-within:ring-blue-500/10">
-            <Search size={17} className="shrink-0 text-slate-400 transition-colors group-focus-within/search:text-blue-600" />
-            <input
-              aria-label="Search repositories"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search by repository or description..."
-              className="h-11 min-w-0 flex-1 border-0 bg-transparent text-sm text-slate-800 outline-none ring-0 placeholder:text-slate-400 focus:border-0 focus:outline-none focus:ring-0"
-            />
-            {query && (
+        {/* Search, Language & Sort Toolbar */}
+        <div className="p-4 sm:p-5">
+          <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_200px_200px]">
+            <label className="group/search flex min-w-0 items-center gap-3 rounded-lg border border-[#dbe9f8] bg-[#F5FAFF] px-3.5 transition-colors focus-within:border-[#2563EB] focus-within:bg-white">
+              <Search
+                size={16}
+                className="shrink-0 text-[#2563EB]"
+                aria-hidden="true"
+              />
+              <input
+                aria-label="Search repositories"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search repositories by name or description..."
+                className="h-11 min-w-0 flex-1 border-0 bg-transparent text-sm text-[#08152F] outline-none ring-0 placeholder:text-slate-400 focus:border-0 focus:outline-none focus:ring-0"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label="Clear search"
+                  className="rounded-md p-1 text-slate-400 transition-colors hover:bg-[#dbe9f8] hover:text-[#08152F]"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </label>
+
+            <label className="flex items-center gap-2 rounded-lg border border-[#dbe9f8] bg-[#F5FAFF] px-3 transition-colors focus-within:border-[#2563EB] focus-within:bg-white">
+              <Code2 size={15} className="shrink-0 text-[#2563EB]" aria-hidden="true" />
+              <select
+                aria-label="Filter by language"
+                value={language}
+                onChange={(event) => setLanguage(event.target.value)}
+                className="h-11 min-w-0 w-full border-0 bg-transparent text-sm font-medium text-[#08152F] outline-none focus:ring-0"
+              >
+                {languages.map((item) => (
+                  <option key={item} value={item}>
+                    {item === "All" ? "All languages" : item}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-2 rounded-lg border border-[#dbe9f8] bg-[#F5FAFF] px-3 transition-colors focus-within:border-[#2563EB] focus-within:bg-white">
+              <SlidersHorizontal size={15} className="shrink-0 text-[#2563EB]" aria-hidden="true" />
+              <select
+                aria-label="Sort repositories"
+                value={sort}
+                onChange={(event) => setSort(event.target.value)}
+                className="h-11 min-w-0 w-full border-0 bg-transparent text-sm font-medium text-[#08152F] outline-none focus:ring-0"
+              >
+                <option value="updated">Recently updated</option>
+                <option value="oldest">Oldest updated</option>
+                <option value="az">Name A–Z</option>
+                <option value="za">Name Z–A</option>
+                <option value="stars">Most stars</option>
+                <option value="forks">Most forks</option>
+              </select>
+            </label>
+          </div>
+
+          {hasFilters && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#dbe9f8] pt-3">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
+                Active filter: {language !== "All" ? language : "All languages"}
+                {query ? ` · "${query}"` : ""}
+              </span>
               <button
                 type="button"
-                onClick={() => setQuery("")}
-                aria-label="Clear search"
-                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-200 hover:text-slate-700"
+                onClick={() => {
+                  setQuery("");
+                  setLanguage("All");
+                }}
+                className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-wide text-[#2563EB] transition-colors hover:text-[#06BCD4]"
               >
-                <X size={15} />
+                <X size={13} /> Clear filters
               </button>
-            )}
-          </label>
-
-          <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-500/10">
-            <Code2 size={15} className="shrink-0 text-blue-600" />
-            <select
-              aria-label="Filter by language"
-              value={language}
-              onChange={(event) => setLanguage(event.target.value)}
-              className="h-11 min-w-0 w-full border-0 bg-transparent text-sm font-medium text-slate-700 outline-none focus:ring-0"
-            >
-              {languages.map((item) => (
-                <option key={item} value={item}>{item === "All" ? "All languages" : item}</option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-500/10">
-            <SlidersHorizontal size={15} className="shrink-0 text-blue-600" />
-            <select
-              aria-label="Sort repositories"
-              value={sort}
-              onChange={(event) => setSort(event.target.value)}
-              className="h-11 min-w-0 w-full border-0 bg-transparent text-sm font-medium text-slate-700 outline-none focus:ring-0"
-            >
-              <option value="updated">Recently updated</option>
-              <option value="oldest">Oldest updated</option>
-              <option value="az">Name A–Z</option>
-              <option value="za">Name Z–A</option>
-              <option value="stars">Most stars</option>
-              <option value="forks">Most forks</option>
-            </select>
-          </label>
+            </div>
+          )}
         </div>
-        {hasFilters && (
-          <button
-            type="button"
-            onClick={() => {
-              setQuery("");
-              setLanguage("All");
-            }}
-            className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 transition-colors hover:text-indigo-700"
-          >
-            <X size={13} /> Clear filters
-          </button>
-        )}
       </div>
 
+      {/* Repository Grid */}
       {repositories.length ? (
         <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
           {repositories.map((repository) => (
@@ -796,8 +1001,8 @@ function ActivityPanel({ profile, repositories, loading }) {
     0
   );
   const metrics = [
-    { icon: FolderGit2, label: "Public repositories", value: profile?.repos || repositories.length },
-    { icon: Activity, label: "Activity score", value: profile?.activityScore || 0 },
+    { icon: FolderGit2, label: "Public repositories", value: profile?.repos ?? repositories.length },
+    { icon: Activity, label: "Activity score", value: profile?.activityScore ?? 0 },
     { icon: Star, label: "Repository stars", value: totalStars },
   ];
 
@@ -805,7 +1010,7 @@ function ActivityPanel({ profile, repositories, loading }) {
     <section className="space-y-5">
       <div className={`${PANEL} p-5 sm:p-6`}>
         <p className={EYEBROW}>Activity overview</p>
-        <h2 className="mt-2 text-xl font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+        <h2 className="mt-2 text-xl font-extrabold tracking-tight text-[#08152f] sm:text-2xl">
           Public repository signals
         </h2>
         <p className="mt-1 text-sm text-slate-500">
@@ -879,7 +1084,7 @@ function Metric({ icon: Icon, label, value }) {
         <Icon size={17} />
       </span>
       <p className="mt-3 text-[10px] font-bold uppercase tracking-[0.15em] text-slate-500">{label}</p>
-      <p className="mt-1 text-xl font-extrabold tabular-nums text-slate-950">{formatMetricValue(value)}</p>
+      <p className="mt-1 text-xl font-extrabold tabular-nums text-[#08152f]">{formatMetricValue(value)}</p>
     </div>
   );
 }
@@ -893,7 +1098,7 @@ function LanguagesPanel({ profile, count }) {
       <LanguageSummary profile={profile} />
       <div className={`${PANEL} p-5 sm:p-6`}>
         <p className={EYEBROW}>Language ranking</p>
-        <h2 className="mt-2 text-xl font-extrabold tracking-tight text-slate-950 sm:text-2xl">
+        <h2 className="mt-2 text-xl font-extrabold tracking-tight text-[#08152f] sm:text-2xl">
           Public repository languages
         </h2>
         {languages.length ? (
@@ -909,7 +1114,7 @@ function LanguagesPanel({ profile, count }) {
                     {number(item.percentage)}% <span className="text-slate-300">·</span> {count[item.name] || 0} repos
                   </span>
                 </div>
-                <ProgressBar value={item.percentage} color={index % 2 ? "indigo" : "blue"} />
+                <ProgressBar value={item.percentage} color={index % 2 ? "cyan" : "blue"} />
               </li>
             ))}
           </ol>

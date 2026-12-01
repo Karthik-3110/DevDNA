@@ -5,6 +5,7 @@ const cors = require("cors");
 const { connectDB, isDatabaseConnected } = require("./config/db");
 const userRoutes = require("./routes/userRoutes");
 const repositoryRoutes = require("./routes/repositoryRoutes");
+const webhookRoutes = require("./routes/webhookRoutes");
 const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubService");
 const { startBackgroundWorker } = require("./services/backgroundJobService");
 
@@ -53,7 +54,13 @@ app.use(
     },
   }),
 );
-app.use(express.json());
+app.use(
+  express.json({
+    verify(request, _response, buffer) {
+      request.rawBody = buffer;
+    },
+  }),
+);
 app.use((error, request, response, next) => {
   if (error?.message?.startsWith("CORS blocked")) return response.status(403).json({ message: "Request origin is not allowed." });
   return next(error);
@@ -88,6 +95,7 @@ app.get("/api/github/diagnostics", (request, response) => {
 
 app.use("/api/users", userRoutes);
 app.use("/api/repos", repositoryRoutes);
+app.use("/api/webhooks", webhookRoutes);
 
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);

@@ -394,21 +394,19 @@ export default function AnalysisPanel({
   return (
     <div className="mt-6 space-y-6">
       {/* Header Banner */}
-      <div className="rounded-[24px] border border-slate-200 bg-white p-6 shadow-sm transition-all duration-300 hover:border-blue-200 hover:shadow-[0_12px_35px_rgba(37,99,235,0.07)] sm:p-8">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
+        <div className="flex flex-col gap-4 border-b border-[#dbe9f8] bg-[#08152F] px-6 py-6 text-white sm:flex-row sm:items-center sm:justify-between sm:px-8">
           <div>
             <div className="flex items-center gap-2">
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
-                <BarChart3 size={15} />
-              </span>
-              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-700">
+              <BarChart3 size={15} className="text-[#06BCD4]" />
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#06BCD4]">
                 Repository Analysis
               </p>
             </div>
-            <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">
+            <h2 className="mt-2 text-2xl font-semibold tracking-tight text-white sm:text-3xl">
               {repo}
             </h2>
-            <p className="mt-1 text-sm text-slate-500">
+            <p className="mt-1 text-sm text-blue-100/75">
               Evidence-based architectural, functional, and structural analysis
             </p>
           </div>
@@ -418,7 +416,7 @@ export default function AnalysisPanel({
               type="button"
               onClick={handleDownloadPdf}
               disabled={exportingPdf}
-              className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0c1b38] px-4 py-2.5 text-xs font-semibold text-[#06BCD4] transition-colors hover:border-[#06BCD4] hover:bg-[#06BCD4] hover:text-[#08152F] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {exportingPdf ? (
                 <Loader2 size={15} className="animate-spin" />
@@ -431,7 +429,7 @@ export default function AnalysisPanel({
             <button
               type="button"
               onClick={onViewArchitecture}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#10284B] px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-blue-700"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#06BCD4] hover:text-[#08152F]"
             >
               <Network size={15} />
               Architecture Diagram
@@ -439,18 +437,20 @@ export default function AnalysisPanel({
           </div>
         </div>
 
+        <div className="p-6 sm:p-8">
         {exportError && (
-          <div className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+          <div className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
             {exportError}
           </div>
         )}
 
         {/* Quick Stats Grid */}
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <StatCard label="Primary Language" value={repository?.language || "Not reported"} />
           <StatCard label="Default Branch" value={repository?.defaultBranch || branch || "—"} />
           <StatCard label="Visibility" value={repository?.visibility || "Public"} />
           <StatCard label="License" value={repository?.license?.name || repository?.license || "Not specified"} />
+        </div>
         </div>
       </div>
 

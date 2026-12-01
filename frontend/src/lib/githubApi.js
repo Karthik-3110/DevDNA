@@ -17,6 +17,7 @@ const responseCache = new Map();
 const inFlight = new Map();
 
 function cacheDuration(pathname) {
+  if (/^\/api\/users\/[^/?]+(?:\?|$)/.test(pathname)) return 30_000;
   if (/\/branches(?:\?|$)/.test(pathname)) return 30 * 60_000;
   if (/\/contents|\/architecture/.test(pathname)) return 60 * 60_000;
   if (/\/preview/.test(pathname)) return 15 * 60_000;
@@ -74,7 +75,40 @@ function queryString(parameters) {
 export function isStaleResponse(value) { return Boolean(value?.__devdnaStale); }
 export function clearGitHubClientCache(prefix = "") { [...responseCache.keys()].filter((key) => key.startsWith(prefix)).forEach((key) => responseCache.delete(key)); }
 export function mapProfileToCard(profile) {
-  return { avatar: profile?.avatar_url || "", name: profile?.name || profile?.login || "Unknown Developer", username: profile?.login || "", profileUrl: profile?.html_url || "", bio: profile?.bio || "No bio available for this GitHub profile.", repos: Number(profile?.repoCount || 0), followers: Number(profile?.followers || 0), following: Number(profile?.following || 0), topSkill: profile?.topSkill || "Unknown", engineeringDNA: profile?.dna || "Full Stack Developer", topLanguages: Array.isArray(profile?.topLanguages) ? profile.topLanguages : [], activityScore: Number(profile?.activityScore || 0), cacheStale: Boolean(profile?.cache?.stale), syncStatus: profile?.cache?.status || "updated" };
+  const blogRaw = String(profile?.blog || "").trim();
+  const blog = !blogRaw ? "" : /^https?:\/\//i.test(blogRaw) ? blogRaw : `https://${blogRaw}`;
+  const socialAccounts = Array.isArray(profile?.socialAccounts)
+    ? profile.socialAccounts
+        .map((item) => ({
+          provider: String(item?.provider || "link").trim().toLowerCase(),
+          url: String(item?.url || "").trim(),
+        }))
+        .filter((item) => /^https?:\/\//i.test(item.url))
+    : [];
+
+  return {
+    githubId: profile?.githubId || undefined,
+    avatar: profile?.avatar_url || "",
+    name: profile?.name || profile?.login || "Unknown Developer",
+    username: profile?.login || "",
+    profileUrl: profile?.html_url || "",
+    bio: profile?.bio || "No bio available for this GitHub profile.",
+    blog,
+    location: profile?.location || "",
+    company: profile?.company || "",
+    twitterUsername: profile?.twitterUsername || "",
+    socialAccounts,
+    repos: Number(profile?.repoCount || 0),
+    followers: Number(profile?.followers || 0),
+    following: Number(profile?.following || 0),
+    topSkill: profile?.topSkill || "Unknown",
+    engineeringDNA: profile?.dna || "Full Stack Developer",
+    topLanguages: Array.isArray(profile?.topLanguages) ? profile.topLanguages : [],
+    activityScore: Number(profile?.activityScore || 0),
+    cacheStale: Boolean(profile?.cache?.stale),
+    syncStatus: profile?.cache?.status || "updated",
+    fetchedAt: profile?.cache?.fetchedAt || null,
+  };
 }
 export async function fetchProfile(username, options) { const cleanUsername = String(username || "").trim(); if (!cleanUsername) throw new Error("Username is required"); return requestApi(`/api/users/${encodeURIComponent(cleanUsername)}`, options); }
 export async function fetchProfileCard(username, options) { return mapProfileToCard(await fetchProfile(username, options)); }

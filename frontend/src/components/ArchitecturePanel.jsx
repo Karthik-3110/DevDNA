@@ -369,30 +369,30 @@ export default function ArchitecturePanel({ owner, repo, branch, branches = [], 
 /* ------------------------------- Header ------------------------------- */
 function PanelHeader({ architecture, owner, repo, branch, branches, onBranchChange, regenerate }) {
   return (
-    <header className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+    <header className="overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
+      <div className="flex flex-col gap-4 bg-[#08152F] p-5 text-white sm:p-6 lg:flex-row lg:items-start lg:justify-between">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Architecture</p>
-          <h2 className="mt-1 text-2xl font-extrabold text-slate-950">{repo}</h2>
-          <p className="mt-1 text-sm text-slate-500">Architecture analysis for {owner}/{repo}</p>
+          <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#06BCD4]">Architecture</p>
+          <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-white">{repo}</h2>
+          <p className="mt-1 text-sm text-blue-100/75">Architecture analysis for {owner}/{repo}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {(architecture?.technologies || []).map((item) => (
-              <span key={item} className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-700">{item}</span>
+              <span key={item} className="rounded-md border border-white/15 bg-[#0c1b38] px-2.5 py-1 font-mono text-[10px] font-semibold text-[#06BCD4]">{item}</span>
             ))}
           </div>
-          <p className="mt-3 text-xs text-slate-400">
+          <p className="mt-3 font-mono text-[10px] text-slate-400">
             Last analyzed: {architecture?.analyzedAt ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(architecture.analyzedAt)) : "Unavailable"}
             {architecture?.limits ? ` · ${architecture.limits.analyzed} files analyzed${architecture.truncated ? " (repository truncated)" : ""}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700">
-            <GitBranch size={15} className="text-blue-700" />
-            <select aria-label="Architecture branch" value={branch} onChange={onBranchChange} className="max-w-36 cursor-pointer bg-transparent outline-none">
+          <label className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-[#0c1b38] px-3 py-2 text-sm font-semibold text-white">
+            <GitBranch size={15} className="text-[#06BCD4]" />
+            <select aria-label="Architecture branch" value={branch} onChange={onBranchChange} className="max-w-36 cursor-pointer bg-transparent text-white outline-none [&>option]:text-[#08152F]">
               {branches.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
             </select>
           </label>
-          <button type="button" onClick={regenerate} className="inline-flex items-center gap-2 rounded-xl bg-[#10284B] px-3 py-2 text-sm font-bold text-white transition hover:bg-blue-700">
+          <button type="button" onClick={regenerate} className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-3.5 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#06BCD4] hover:text-[#08152F]">
             <RefreshCw size={15} />Re-analyze
           </button>
         </div>

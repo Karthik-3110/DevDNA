@@ -1,10 +1,11 @@
 import {
   Check,
   Clipboard,
+  Code2,
+  Download,
   ExternalLink,
   FileCode2,
   FileWarning,
-  Code2,
 } from "lucide-react";
 import { useState } from "react";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
@@ -82,6 +83,19 @@ export default function CodeViewer({ fileResult, loading, error, fillHeight = fa
     }
   }
 
+  function downloadFile() {
+    if (!content) return;
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = file?.name || "source.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
   if (loading) {
     return (
       <div className={`${shell}`} aria-busy="true">
@@ -110,12 +124,12 @@ export default function CodeViewer({ fileResult, loading, error, fillHeight = fa
 
   if (!fileResult) {
     return (
-      <div className={`${shell} items-center justify-center px-6 py-12 text-center`}>
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-blue-50 text-blue-600">
-          <FileCode2 size={30} />
+      <div className={`${shell} items-center justify-center bg-[#F5FAFF] px-6 py-12 text-center`}>
+        <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-[#dbe9f8] bg-white text-[#2563EB]">
+          <FileCode2 size={26} />
         </div>
-        <h3 className="mt-5 text-lg font-bold text-slate-900">Select a source file</h3>
-        <p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">
+        <h3 className="mt-4 text-lg font-semibold text-[#08152F]">Select a source file</h3>
+        <p className="mt-2 max-w-sm text-sm leading-6 text-slate-600">
           Choose a file from the repository explorer to view its source code here.
         </p>
       </div>
@@ -153,35 +167,44 @@ export default function CodeViewer({ fileResult, loading, error, fillHeight = fa
   return (
     <div className={`${shell}`}>
       {/* Fixed header: it does not scroll with the source code. */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-4 sm:px-5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[#dbe9f8] bg-white px-4 py-3.5 sm:px-5">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
-            <Code2 size={19} />
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#dbe9f8] bg-[#F5FAFF] text-[#2563EB]">
+            <Code2 size={17} />
           </div>
           <div className="min-w-0">
-            <h3 className="truncate text-sm font-bold text-slate-900">{file?.name || "Source file"}</h3>
-            <p className="mt-1 truncate text-[11px] font-medium text-slate-400">
+            <h3 className="truncate text-sm font-semibold text-[#08152F]">{file?.name || "Source file"}</h3>
+            <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
               {file?.path || "Repository source"}
             </p>
           </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <span className="hidden rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-500 sm:inline-flex">
+          <span className="hidden rounded-md border border-[#dbe9f8] bg-[#F5FAFF] px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#08152F] sm:inline-flex">
             {language}
           </span>
           <button
             type="button"
             onClick={copyCode}
             disabled={!content}
-            className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-bold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
               copied
                 ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-slate-200 bg-white text-slate-600 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+                : "border-[#dbe9f8] bg-white text-[#08152F] hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB]"
             }`}
           >
             {copied ? <Check size={14} /> : <Clipboard size={14} />}
-            {copied ? "Copied" : copyError ? "Copy failed" : "Copy code"}
+            {copied ? "Copied" : copyError ? "Copy failed" : "Copy"}
+          </button>
+          <button
+            type="button"
+            onClick={downloadFile}
+            disabled={!content}
+            aria-label="Download file"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#dbe9f8] bg-white text-slate-600 transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] disabled:opacity-40"
+          >
+            <Download size={15} />
           </button>
           {file?.htmlUrl && (
             <a
@@ -189,7 +212,7 @@ export default function CodeViewer({ fileResult, loading, error, fillHeight = fa
               target="_blank"
               rel="noreferrer"
               aria-label="Open file on GitHub"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#dbe9f8] bg-white text-slate-600 transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB]"
             >
               <ExternalLink size={15} />
             </a>

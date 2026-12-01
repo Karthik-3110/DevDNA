@@ -3,7 +3,9 @@ const { isDatabaseConnected } = require("../config/db");
 const { mongoWriteLog } = require("../utils/mongoWriteLogger");
 
 const LOCK_MS = 5 * 60_000;
+const POLL_MS = Number(process.env.GITHUB_SYNC_POLL_MS || 15 * 60_000);
 let timer;
+let pollTimer;
 let running = false;
 
 async function enqueueJob(type, key, payload) {
@@ -46,6 +48,11 @@ async function runJob(job) {
   if (job.type === "snapshot") return require("./repositorySnapshotService").createSnapshot(job.payload);
   if (job.type === "architecture") return require("../utils/architecture/repositoryScanner").scanRepository(job.payload.owner, job.payload.repository, job.payload.branch, { commitSha: job.payload.commitSha });
   if (job.type === "index") return require("./repositoryRagService").indexRepository(job.payload.owner, job.payload.repository, job.payload.branch, false, job.payload.commitSha);
+  if (job.type === "sync") {
+    const sync = require("./githubSyncService");
+    if (job.payload?.kind === "user") return sync.syncUserProfile(job.payload.username, { priority: "background" });
+    return sync.syncRepository(job.payload.owner, job.payload.repository, job.payload.branch || "", { priority: "background" });
+  }
   throw new Error(`Unknown background job type: ${job.type}`);
 }
 
@@ -70,5 +77,17 @@ async function processJobs() {
   } finally { running = false; }
 }
 
-function startBackgroundWorker() { if (!timer) { timer = setInterval(() => void processJobs(), 10_000); timer.unref(); void processJobs(); } }
+function startBackgroundWorker() {
+  if (!timer) {
+    timer = setInterval(() => void processJobs(), 10_000);
+    timer.unref();
+    void processJobs();
+  }
+  if (!pollTimer) {
+    pollTimer = setInterval(() => {
+      void require("./githubSyncService").pollStaleEntities().catch(() => null);
+    }, POLL_MS);
+    pollTimer.unref();
+  }
+}
 module.exports = { enqueueJob, processJobs, startBackgroundWorker };

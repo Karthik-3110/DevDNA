@@ -1,6 +1,6 @@
 const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
-const { githubRequest, getGitHubErrorPayload, isStaleGitHubData, requirePersistentCache } = require("../services/githubService");
+const { githubRequest, getGitHubErrorPayload, isStaleGitHubData, requirePersistentCache, getCachedDerived, cacheDerived } = require("../services/githubService");
 const { mongoWriteLog } = require("../utils/mongoWriteLogger");
 const {
   getActivityScore,
@@ -10,7 +10,7 @@ const {
   getTopSkill,
 } = require("../utils/analyzer");
 
-const CACHE_DURATION_MS = 12 * 60 * 60 * 1000;
+const CACHE_DURATION_MS = 60 * 1000;
 const STALE_DURATION_MS = 48 * 60 * 60 * 1000;
 const profileInFlight = new Map();
 const uncachedSearchBuckets = new Map();
@@ -21,32 +21,78 @@ function allowUncachedSearch(ip) {
   recent.push(now); uncachedSearchBuckets.set(ip, recent); return true;
 }
 
-async function fetchGitHubUser(username) {
-  return githubRequest(`/users/${username}`);
+async function fetchGitHubUser(username, options = {}) {
+  return githubRequest(`/users/${encodeURIComponent(username)}`, {}, options);
 }
 
-async function fetchGitHubRepos(username) {
+async function fetchGitHubSocialAccounts(username, options = {}) {
+  const derivedKey = `social_accounts:${normalizeUsername(username)}`;
+  if (!options.revalidate && !options.force) {
+    const cachedEmpty = await getCachedDerived(derivedKey).catch(() => null);
+    if (Array.isArray(cachedEmpty)) return cachedEmpty;
+  }
+  try {
+    const result = await githubRequest(
+      `/users/${encodeURIComponent(username)}/social_accounts`,
+      {},
+      { ...options, allowStaleOnFailure: true },
+    );
+    return Array.isArray(result) ? result : [];
+  } catch {
+    if (!options.revalidate && !options.force) {
+      await cacheDerived(derivedKey, [], { resourceType: "social-accounts", owner: username }).catch(() => null);
+    }
+    return [];
+  }
+}
+
+function normalizeWebsiteUrl(rawUrl) {
+  const value = String(rawUrl || "").trim();
+  if (!value) return "";
+  if (/^https?:\/\//i.test(value)) return value;
+  return `https://${value}`;
+}
+
+function normalizeSocialAccounts(accounts = []) {
+  if (!Array.isArray(accounts)) return [];
+  return accounts
+    .map((item) => ({
+      provider: String(item?.provider || "").trim().toLowerCase() || "link",
+      url: String(item?.url || "").trim(),
+    }))
+    .filter((item) => /^https?:\/\//i.test(item.url));
+}
+
+async function fetchGitHubRepos(username, options = {}) {
   const repos = [];
   for (let page = 1; ; page += 1) {
-    const result = await githubRequest(`/users/${encodeURIComponent(username)}/repos`, { type: "owner", per_page: 100, sort: "updated", direction: "desc", page }, { includeTopics: true });
+    const result = await githubRequest(`/users/${encodeURIComponent(username)}/repos`, { type: "owner", per_page: 100, sort: "updated", direction: "desc", page }, { includeTopics: true, ...options });
     repos.push(...result);
     if (result.length < 100) break;
   }
   return repos;
 }
 
-function buildProfile(githubUser, repos) {
+function buildProfile(githubUser, repos, socialAccounts = []) {
   const activityCalendar = createEmptyActivityCalendar();
   const topSkill = getTopSkill(repos);
   const dna = getDeveloperDNA(repos);
   const topLanguages = getTopLanguages(repos);
+  const normalizedSocials = normalizeSocialAccounts(socialAccounts);
+  const blog = normalizeWebsiteUrl(githubUser.blog);
 
   return {
+    githubId: Number(githubUser.id || 0) || undefined,
     name: githubUser.name || githubUser.login || "Unknown Developer",
     login: githubUser.login || "",
     avatar_url: githubUser.avatar_url || "",
     html_url: githubUser.html_url || "",
     bio: githubUser.bio || "",
+    blog,
+    location: githubUser.location || "",
+    company: githubUser.company || "",
+    twitterUsername: githubUser.twitter_username || "",
+    socialAccounts: normalizedSocials,
     followers: Number(githubUser.followers || 0),
     following: Number(githubUser.following || 0),
     repoCount: Number(githubUser.public_repos || repos.length || 0),
@@ -154,7 +200,7 @@ async function getUserProfile(request, response) {
       const status = storedUser.syncStatus === "failed" ? "failed" : "syncing";
       return response.json({ ...profileFromStoredUser(storedUser), cache: { stale: true, status, fetchedAt: storedUser.fetchedAt || storedUser.updatedAt } });
     }
-    return response.json(await refreshProfile(username));
+    return response.json(await refreshProfile(username, refresh));
   } catch (error) {
     console.error("Failed to load GitHub profile:", error.githubMessage || error.message);
 
@@ -182,14 +228,23 @@ async function getUserProfile(request, response) {
   }
 }
 
-async function refreshProfile(username) {
-  const key = normalizeUsername(username);
+async function refreshProfile(username, forceRevalidate = false) {
+  const key = `${normalizeUsername(username)}:${forceRevalidate ? "force" : "normal"}`;
   if (profileInFlight.has(key)) return profileInFlight.get(key);
   const task = (async () => {
-    const [githubUser, repos] = await Promise.all([fetchGitHubUser(username), fetchGitHubRepos(username)]);
-    const profile = buildProfile(githubUser, repos);
+    const reqOpts = forceRevalidate ? { revalidate: true, allowStaleOnFailure: false } : {};
+    const [githubUser, repos, socialAccounts] = await Promise.all([
+      fetchGitHubUser(username, reqOpts),
+      fetchGitHubRepos(username, reqOpts),
+      fetchGitHubSocialAccounts(username, reqOpts),
+    ]);
+    const canonicalLogin = normalizeUsername(githubUser.login || username);
+    if (canonicalLogin && canonicalLogin !== normalizeUsername(username) && isDatabaseConnected()) {
+      await User.deleteOne({ githubUsername: normalizeUsername(username) });
+    }
+    const profile = buildProfile(githubUser, repos, socialAccounts);
     const stale = isStaleGitHubData(githubUser) || isStaleGitHubData(repos);
-    await saveUser(username, profile, repos, stale ? "stale" : "updated");
+    await saveUser(canonicalLogin || username, profile, repos, stale ? "stale" : "updated");
     return { ...profile, cache: { stale, status: stale ? "stale" : "updated", fetchedAt: new Date() } };
   })();
   profileInFlight.set(key, task);
@@ -197,9 +252,9 @@ async function refreshProfile(username) {
 }
 
 function scheduleProfileRefresh(username) {
-  const key = normalizeUsername(username);
+  const key = `${normalizeUsername(username)}:force`;
   if (!profileInFlight.has(key)) {
-    refreshProfile(username).catch((error) => markProfileSyncFailed(username, error));
+    refreshProfile(username, true).catch((error) => markProfileSyncFailed(username, error));
   }
 }
 

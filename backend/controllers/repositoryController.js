@@ -769,6 +769,43 @@ async function summarizeReadmeRepository(request, response) {
   }
 }
 
+async function syncRepositoryHandler(request, response) {
+  try {
+    const { owner, repo } = getRepositoryParams(request);
+    const branch = getSafeRef(request.query.branch || request.body?.branch || "");
+    const force = String(request.query.force || request.body?.force || "true").toLowerCase() !== "false";
+    const { syncRepository } = require("../services/githubSyncService");
+    const result = await syncRepository(owner, repo, branch, { force, priority: "interactive" });
+    return response.json({ ok: true, ...result });
+  } catch (error) {
+    if (error.isGitHubError) {
+      const payload = getGitHubErrorPayload(error, "repository");
+      return response.status(payload.status).json(payload);
+    }
+    return response.status(error.status || 500).json({ message: error.message || "Repository sync failed" });
+  }
+}
+
+async function getRepositorySyncStatus(request, response) {
+  try {
+    const { owner, repo } = getRepositoryParams(request);
+    const { getCacheEntryMeta } = require("../services/githubService");
+    const meta = await getCacheEntryMeta(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+    return response.json({
+      ok: true,
+      owner,
+      repository: repo,
+      etag: meta?.etag || "",
+      lastModified: meta?.lastModified || "",
+      lastSyncedAt: meta?.lastSyncedAt || null,
+      syncStatus: meta?.syncStatus || "uncached",
+      lastError: meta?.lastError || "",
+    });
+  } catch (error) {
+    return response.status(error.status || 500).json({ message: error.message || "Unable to read sync status" });
+  }
+}
+
 module.exports = {
   getUserRepositories,
   getRepository,
@@ -778,6 +815,8 @@ module.exports = {
   getRepositoryArchitecture,
   getRepositoryPreview,
   summarizeReadmeRepository,
+  syncRepositoryHandler,
+  getRepositorySyncStatus,
   downloadRepositoryFile,
   downloadRepositoryFolder,
   downloadRepositoryArchive,

@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const { isDatabaseConnected } = require("../config/db");
 const GitHubCache = require("../models/GitHubCache");
 const { mongoWriteLog } = require("../utils/mongoWriteLogger");
@@ -15,7 +16,7 @@ const stalePayloads = new WeakSet();
 let activeRequests = 0;
 let sequence = 0;
 let rejectedToken = "";
-const diagnostics = { requests: 0, cacheHits: 0, cacheMisses: 0, deduplicated: 0, retries: 0, staleServed: 0, rate: {} };
+const diagnostics = { requests: 0, cacheHits: 0, cacheMisses: 0, notModifiedHits: 0, deduplicated: 0, retries: 0, staleServed: 0, rateLimitHits: 0, avgResponseMs: 0, rate: {} };
 
 function getGitHubToken() {
   const token = String(process.env.GITHUB_TOKEN || "").trim();
@@ -73,13 +74,54 @@ function requirePersistentCache() {
   // A production process must not quietly turn into an uncached GitHub proxy.
   if (process.env.NODE_ENV === "production" && !isDatabaseConnected()) throw databaseUnavailableError();
 }
+function hashPayload(payload) {
+  try {
+    return crypto.createHash("sha256").update(JSON.stringify(payload ?? null)).digest("hex");
+  } catch {
+    return "";
+  }
+}
+
 async function readCache(key) { requirePersistentCache(); const local = memoryCache.get(key); if (local) return local; if (!isDatabaseConnected()) return null; const stored = await GitHubCache.findOne({ key }).lean(); if (stored) remember(key, stored); return stored; }
-async function writeCache(key, scope, payload, headers, resource, previous = null) {
-  requirePersistentCache(); const now = Date.now(); const item = { key, ...scope, payload, etag: headers.get("etag") || previous?.etag || "", lastModified: headers.get("last-modified") || previous?.lastModified || "", fetchedAt: new Date(now), syncStatus: "updated", lastError: "", freshUntil: new Date(now + ttlFor(resource)), staleUntil: new Date(now + ttlFor(resource) * 4) };
+async function writeCache(key, scope, payload, headers, resource, previous = null, notModified = false) {
+  requirePersistentCache(); const now = Date.now();
+  const payloadHash = notModified && previous?.payloadHash ? previous.payloadHash : hashPayload(payload);
+  const item = {
+    key,
+    ...scope,
+    payload: notModified && previous ? previous.payload : payload,
+    payloadHash,
+    etag: headers?.get?.("etag") || previous?.etag || "",
+    lastModified: headers?.get?.("last-modified") || previous?.lastModified || "",
+    fetchedAt: new Date(now),
+    lastSyncedAt: new Date(now),
+    syncStatus: "updated",
+    lastError: "",
+    freshUntil: new Date(now + ttlFor(resource)),
+    staleUntil: new Date(now + ttlFor(resource) * 4),
+  };
   remember(key, item);
   if (isDatabaseConnected()) {
-    await GitHubCache.findOneAndUpdate({ key }, item, { upsert: true, setDefaultsOnInsert: true });
-    mongoWriteLog("githubcaches", "saved", { resource, owner: scope.owner, repository: scope.repository });
+    if (notModified && previous) {
+      await GitHubCache.updateOne(
+        { key },
+        {
+          $set: {
+            etag: item.etag,
+            lastModified: item.lastModified,
+            fetchedAt: item.fetchedAt,
+            lastSyncedAt: item.lastSyncedAt,
+            syncStatus: "updated",
+            lastError: "",
+            freshUntil: item.freshUntil,
+            staleUntil: item.staleUntil,
+          },
+        },
+      );
+    } else {
+      await GitHubCache.findOneAndUpdate({ key }, item, { upsert: true, setDefaultsOnInsert: true });
+    }
+    mongoWriteLog("githubcaches", notModified ? "revalidated-304" : "saved", { resource, owner: scope.owner, repository: scope.repository });
   }
   return item;
 }
@@ -93,7 +135,7 @@ function createGitHubError(status, response, payload) {
   error.rateLimited = status === 429 || (status === 403 && (rate.remaining === 0 || /rate limit/i.test(error.githubMessage))); error.secondaryRateLimit = error.rateLimited && rate.remaining !== 0; return error;
 }
 function blockedError(resource, until) { const error = createGitHubError(429, null, { message: "GitHub API temporarily rate limited." }); error.rateLimited = true; error.rateLimitResource = resource; error.rateLimitReset = Math.ceil(until / 1000); return error; }
-function blockFrom(error) { if (!error.rateLimited) return; const retryDelay = error.retryAfter ? error.retryAfter * 1000 : error.secondaryRateLimit ? 60_000 : 0; const resetDelay = error.rateLimitReset ? Math.max(0, Number(error.rateLimitReset) * 1000 - Date.now()) : 0; blockedUntil.set(error.rateLimitResource || "core", Date.now() + Math.max(retryDelay, resetDelay, 60_000)); }
+function blockFrom(error) { if (!error.rateLimited) return; diagnostics.rateLimitHits += 1; const retryDelay = error.retryAfter ? error.retryAfter * 1000 : error.secondaryRateLimit ? 60_000 : 0; const resetDelay = error.rateLimitReset ? Math.max(0, Number(error.rateLimitReset) * 1000 - Date.now()) : 0; blockedUntil.set(error.rateLimitResource || "core", Date.now() + Math.max(retryDelay, resetDelay, 60_000)); }
 async function fetchWithPolicy(url, headers, options) {
   if (rejectedToken && rejectedToken === getGitHubToken()) {
     const error = createGitHubError(401, null, { message: "Bad credentials" });
@@ -111,7 +153,10 @@ async function fetchWithPolicy(url, headers, options) {
   while (true) {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), options.timeout || REQUEST_TIMEOUT_MS);
     try {
+      const startedAt = Date.now();
       diagnostics.requests += 1; const response = await fetch(url, { headers, signal: controller.signal }); clearTimeout(timer); rateFrom(response.headers);
+      const elapsed = Date.now() - startedAt;
+      diagnostics.avgResponseMs = diagnostics.requests === 1 ? elapsed : Math.round(diagnostics.avgResponseMs * 0.8 + elapsed * 0.2);
       if ([502, 503, 504].includes(response.status) && attempt++ < 1) { diagnostics.retries += 1; await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** attempt))); continue; }
       return response;
     } catch (cause) {
@@ -124,8 +169,9 @@ function buildUrl(pathname, searchParams) { const url = new URL(`${GITHUB_API_UR
 
 async function githubRequest(pathname, searchParams = {}, options = {}) {
   const resource = options.resourceType || resourceFor(pathname); const key = canonical(pathname, searchParams); const cached = options.noCache ? null : await readCache(key);
-  if (cached && new Date(cached.freshUntil).getTime() > Date.now()) { diagnostics.cacheHits += 1; return cached.payload; }
-  if (cached && new Date(cached.staleUntil).getTime() > Date.now() && !options.revalidate) {
+  const forceRevalidate = Boolean(options.revalidate || options.force);
+  if (cached && !forceRevalidate && new Date(cached.freshUntil).getTime() > Date.now()) { diagnostics.cacheHits += 1; return cached.payload; }
+  if (cached && new Date(cached.staleUntil).getTime() > Date.now() && !forceRevalidate) {
     diagnostics.cacheHits += 1; diagnostics.staleServed += 1;
     if (isDatabaseConnected()) GitHubCache.updateOne({ key }, { $set: { syncStatus: "syncing" } }).catch(() => null);
     githubRequest(pathname, searchParams, { ...options, revalidate: true, priority: "background" }).catch(async (error) => {
@@ -133,26 +179,33 @@ async function githubRequest(pathname, searchParams = {}, options = {}) {
     });
     return markStale(cached.payload);
   }
-  if (inFlight.has(key)) { diagnostics.deduplicated += 1; return inFlight.get(key); }
+  const flightKey = forceRevalidate ? `revalidate:${key}` : key;
+  if (inFlight.has(flightKey)) { diagnostics.deduplicated += 1; return inFlight.get(flightKey); }
   diagnostics.cacheMisses += 1;
   const request = enqueue(async () => {
     const url = buildUrl(pathname, searchParams); const headers = getGitHubHeaders(options.includeTopics); if (cached?.etag) headers["If-None-Match"] = cached.etag; if (cached?.lastModified) headers["If-Modified-Since"] = cached.lastModified;
     try {
       const response = await fetchWithPolicy(url, headers, { ...options, resource: "core" });
-      if (response.status === 304 && cached) return (await writeCache(key, cacheScope(pathname, searchParams, resource), cached.payload, response.headers, resource, cached)).payload;
+      if (response.status === 304 && cached) {
+        diagnostics.notModifiedHits += 1;
+        return (await writeCache(key, cacheScope(pathname, searchParams, resource), cached.payload, response.headers, resource, cached, true)).payload;
+      }
       if (!response.ok) { const payload = await response.json().catch(() => null); if (response.status === 401 && getGitHubToken()) rejectedToken = getGitHubToken(); const error = createGitHubError(response.status, response, payload); blockFrom(error); throw error; }
-      const payload = await response.json(); await writeCache(key, cacheScope(pathname, searchParams, resource), payload, response.headers, resource); return payload;
+      const payload = await response.json(); await writeCache(key, cacheScope(pathname, searchParams, resource), payload, response.headers, resource, cached, false); return payload;
     } catch (error) {
+      if (cached && isDatabaseConnected()) {
+        await GitHubCache.updateOne({ key }, { $set: { syncStatus: "failed", lastError: String(error.message || "GitHub refresh failed").slice(0, 300) } }).catch(() => null);
+      }
       if (cached && new Date(cached.staleUntil).getTime() > Date.now() && error.isGitHubError && ![401, 404].includes(error.status)) {
         // The stale-while-revalidate caller records a failed state. Its
         // foreground sibling still receives the previously cached payload.
-        if (options.revalidate) throw error;
+        if (forceRevalidate && !options.allowStaleOnFailure) throw error;
         diagnostics.staleServed += 1; return markStale(cached.payload);
       }
       throw error;
     }
   }, options.priority || "normal");
-  inFlight.set(key, request); try { return await request; } finally { inFlight.delete(key); }
+  inFlight.set(flightKey, request); try { return await request; } finally { inFlight.delete(flightKey); }
 }
 async function githubStreamRequest(pathname, searchParams = {}, options = {}) {
   requirePersistentCache();
@@ -180,4 +233,42 @@ function getGitHubErrorPayload(error, resourceName = "resource") {
 async function verifyGitHubToken() { if (!getGitHubToken()) return { configured: false, valid: false }; try { const rate = await githubRequest("/rate_limit", {}, { noCache: true, priority: "background" }); return { configured: true, valid: true, rate: rate.resources?.core || null }; } catch (error) { return { configured: true, valid: false, status: error.status || 0 }; } }
 function getGitHubDiagnostics() { return { ...diagnostics, queue: { active: activeRequests, pending: queue.length, concurrency: MAX_CONCURRENT_REQUESTS }, blockedUntil: Object.fromEntries(blockedUntil), tokenConfigured: Boolean(getGitHubToken()) }; }
 
-module.exports = { githubRequest, githubStreamRequest, encodePath, getGitHubErrorPayload, getGitHubDiagnostics, verifyGitHubToken, getCachedDerived, cacheDerived, isStaleGitHubData, requirePersistentCache };
+async function invalidateCacheByScope({ owner = "", repository = "", branch = "", resourceTypes = [] } = {}) {
+  const escape = (v) => String(v || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const [key, item] of memoryCache.entries()) {
+    const ownerMatch = !owner || String(item.owner || "").toLowerCase() === owner.toLowerCase();
+    const repoMatch = !repository || String(item.repository || "").toLowerCase() === repository.toLowerCase();
+    const branchMatch = !branch || !item.branch || item.branch === branch;
+    const typeMatch = !resourceTypes.length || resourceTypes.includes(item.resourceType);
+    if (ownerMatch && repoMatch && branchMatch && typeMatch) memoryCache.delete(key);
+  }
+  if (!isDatabaseConnected()) return 0;
+  const query = {};
+  if (owner) query.owner = { $regex: new RegExp(`^${escape(owner)}$`, "i") };
+  if (repository) query.repository = { $regex: new RegExp(`^${escape(repository)}$`, "i") };
+  if (branch) query.$or = [{ branch }, { branch: "" }];
+  if (resourceTypes.length) query.resourceType = { $in: resourceTypes };
+  const result = await GitHubCache.deleteMany(query);
+  mongoWriteLog("githubcaches", "invalidated", { owner, repository, branch, count: result.deletedCount || 0 });
+  return result.deletedCount || 0;
+}
+
+async function getCacheEntryMeta(pathname, searchParams = {}) {
+  const key = canonical(pathname, searchParams);
+  const entry = await readCache(key);
+  if (!entry) return null;
+  return {
+    key: entry.key,
+    etag: entry.etag || "",
+    lastModified: entry.lastModified || "",
+    payloadHash: entry.payloadHash || "",
+    fetchedAt: entry.fetchedAt || null,
+    lastSyncedAt: entry.lastSyncedAt || entry.fetchedAt || null,
+    syncStatus: entry.syncStatus || "cached",
+    lastError: entry.lastError || "",
+    freshUntil: entry.freshUntil || null,
+    staleUntil: entry.staleUntil || null,
+  };
+}
+
+module.exports = { githubRequest, githubStreamRequest, encodePath, getGitHubErrorPayload, getGitHubDiagnostics, verifyGitHubToken, getCachedDerived, cacheDerived, isStaleGitHubData, requirePersistentCache, invalidateCacheByScope, getCacheEntryMeta };

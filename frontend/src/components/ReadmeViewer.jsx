@@ -171,9 +171,9 @@ function Markdown({ content, baseUrl }) {
       const Tag = `h${Math.min(level, 3)}`;
 
       const headingClasses = {
-        1: "mt-10 mb-5 text-3xl font-extrabold tracking-tight text-slate-950 sm:text-4xl",
-        2: "mt-9 mb-4 border-b border-slate-100 pb-3 text-2xl font-bold tracking-tight text-slate-900",
-        3: "mt-7 mb-3 text-xl font-bold text-slate-900",
+        1: "mt-10 mb-5 text-3xl font-semibold tracking-tight text-[#08152F] sm:text-4xl",
+        2: "mt-9 mb-4 border-b border-[#dbe9f8] pb-3 text-2xl font-semibold tracking-tight text-[#08152F]",
+        3: "mt-7 mb-3 text-xl font-semibold text-[#08152F]",
       };
 
       nodes.push(
@@ -516,20 +516,20 @@ export default function ReadmeViewer({
 
   return (
     <>
-      <article className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-[0_12px_40px_rgba(15,23,42,0.045)] transition-shadow duration-300 hover:shadow-[0_16px_45px_rgba(15,23,42,0.07)]">
+      <article className="overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
         {/* README Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-gradient-to-r from-slate-50/90 to-white px-5 py-5 sm:px-8">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#dbe9f8] bg-[#F5FAFF] px-5 py-4 sm:px-8">
           <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-blue-100 bg-blue-50 text-blue-700 shadow-sm">
-              <BookOpen size={20} />
+            <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[#dbe9f8] bg-white text-[#2563EB]">
+              <BookOpen size={19} />
             </div>
 
             <div>
-              <h2 className="text-base font-bold tracking-tight text-slate-950">
+              <h2 className="text-base font-semibold tracking-tight text-[#08152F]">
                 README
               </h2>
 
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-slate-500">
                 Repository documentation
               </p>
             </div>
@@ -540,7 +540,7 @@ export default function ReadmeViewer({
             <button
               type="button"
               onClick={handleOpenSummary}
-              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-md shadow-blue-500/20 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-blue-500/30 active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[#06BCD4] hover:text-[#08152F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
             >
               <Sparkles size={15} />
               Summarize README
@@ -551,7 +551,7 @@ export default function ReadmeViewer({
                 href={result.file.htmlUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-sm transition-all hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700"
+                className="inline-flex items-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-4 py-2.5 text-xs font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB]"
               >
                 <Github size={15} />
                 View on GitHub
@@ -570,13 +570,13 @@ export default function ReadmeViewer({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/60 px-5 py-4 sm:px-8">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <FileText size={14} />
+        <div className="flex items-center justify-between gap-3 border-t border-[#dbe9f8] bg-[#F5FAFF] px-5 py-3.5 sm:px-8">
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <FileText size={14} className="text-[#2563EB]" />
             <span>Repository documentation</span>
           </div>
 
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             DevDNA Viewer
           </span>
         </div>

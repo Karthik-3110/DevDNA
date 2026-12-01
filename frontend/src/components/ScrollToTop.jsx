@@ -1,18 +1,18 @@
-import { useEffect } from "react";
+import { ArrowUp } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 /**
  * ScrollToTop
- * 
- * Globally resets scroll position to the top of the window and any
- * scrollable root containers on every route navigation.
- * Preserves anchor/hash-based navigation when a hash target exists.
+ *
+ * Resets scroll position to the top on every route navigation
+ * and renders an accessible scroll-to-top button when scrolled down.
  */
 export default function ScrollToTop() {
   const { pathname, search, hash } = useLocation();
+  const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    // If navigating to an on-page anchor (e.g. #section-id), let browser/element scroll handle it
     if (hash) {
       const element = document.getElementById(hash.replace(/^#/, ""));
       if (element) {
@@ -21,14 +21,12 @@ export default function ScrollToTop() {
       }
     }
 
-    // Immediately reset window scroll position without smooth scrolling animation
     window.scrollTo({
       top: 0,
       left: 0,
       behavior: "instant",
     });
 
-    // Reset document element and body scroll in case html/body was scrolled
     if (document.documentElement) {
       document.documentElement.scrollTop = 0;
       document.documentElement.scrollLeft = 0;
@@ -38,7 +36,6 @@ export default function ScrollToTop() {
       document.body.scrollLeft = 0;
     }
 
-    // Reset common root or nested scroll containers
     const root = document.getElementById("root");
     if (root && root.scrollTop > 0) {
       root.scrollTop = 0;
@@ -52,5 +49,31 @@ export default function ScrollToTop() {
     });
   }, [pathname, search, hash]);
 
-  return null;
+  useEffect(() => {
+    const onScroll = () => setVisible(window.scrollY > 360);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  const handleScrollTop = () => {
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({
+      top: 0,
+      behavior: reduced ? "auto" : "smooth",
+    });
+  };
+
+  if (!visible) return null;
+
+  return (
+    <button
+      type="button"
+      onClick={handleScrollTop}
+      aria-label="Scroll to top"
+      className="fixed bottom-5 right-5 z-40 flex h-11 w-11 items-center justify-center rounded-xl border border-[#233654] bg-[#08152F] text-[#06BCD4] shadow-lg transition-all duration-200 hover:-translate-y-0.5 hover:border-[#06BCD4] hover:bg-[#2563EB] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4] focus-visible:ring-offset-2 motion-reduce:transition-none motion-reduce:hover:translate-y-0"
+    >
+      <ArrowUp size={18} aria-hidden="true" />
+    </button>
+  );
 }
