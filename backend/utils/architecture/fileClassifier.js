@@ -1,6 +1,6 @@
 const path = require("path");
 
-const SOURCE_EXTENSIONS = new Set(["js", "jsx", "ts", "tsx", "mjs", "cjs", "py", "java", "kt", "kts", "cs", "go", "rs", "rb", "php", "swift", "scala"]);
+const SOURCE_EXTENSIONS = new Set(["js", "jsx", "ts", "tsx", "mjs", "cjs", "py", "java", "kt", "kts", "cs", "go", "rs", "rb", "php", "swift", "scala", "html", "htm", "css", "scss", "vue", "svelte", "c", "cpp", "h", "hpp", "dart", "json"]);
 const IGNORED_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "mp4", "mov", "zip", "gz", "pdf", "exe", "dll", "so", "class", "map", "lock", "woff", "woff2", "ttf", "ico"]);
 const MANIFESTS = new Set(["package.json", "requirements.txt", "pyproject.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "go.mod", "cargo.toml", "composer.json", "gemfile", "dockerfile", "docker-compose.yml", "docker-compose.yaml", "render.yaml", "vercel.json", "netlify.toml", "fly.toml", "procfile", "nginx.conf", "serverless.yml", "serverless.yaml"]);
 
@@ -10,7 +10,7 @@ function extensionOf(filePath) {
 
 function languageFor(filePath) {
   const extension = extensionOf(filePath);
-  return ({ js: "JavaScript", jsx: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", ts: "TypeScript", tsx: "TypeScript", py: "Python", java: "Java", kt: "Kotlin", kts: "Kotlin", cs: "C#", go: "Go", rs: "Rust", rb: "Ruby", php: "PHP", swift: "Swift", scala: "Scala" })[extension] || "";
+  return ({ js: "JavaScript", jsx: "JavaScript", mjs: "JavaScript", cjs: "JavaScript", ts: "TypeScript", tsx: "TypeScript", py: "Python", java: "Java", kt: "Kotlin", kts: "Kotlin", cs: "C#", go: "Go", rs: "Rust", rb: "Ruby", php: "PHP", swift: "Swift", scala: "Scala", html: "HTML", htm: "HTML", css: "CSS", scss: "CSS", vue: "Vue", svelte: "Svelte", c: "C", cpp: "C++", h: "C", hpp: "C++", dart: "Dart", json: "JSON" })[extension] || "";
 }
 
 function isManifest(filePath) {

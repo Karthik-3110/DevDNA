@@ -3,11 +3,11 @@ import { Background, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesS
 import { jsPDF } from "jspdf";
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, CircleDot, Crosshair, Database, Download, FileCode2,
-  GitBranch, Globe2, LayoutDashboard, Layers, Maximize2, Minus, Network, Play, Plus, RefreshCw,
-  Search, ServerCog, ShieldCheck, Sparkles, X, Zap,
+  GitBranch, Globe2, LayoutDashboard, Layers, Loader2, Maximize2, Minus, Network, Play, Plus, RefreshCw,
+  RotateCcw, Search, ServerCog, ShieldCheck, Sparkles, X, Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchRepositoryArchitecture } from "../lib/githubApi";
+import { fetchRepositoryArchitecture, streamChatMessage } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
 
 /* =========================================================================
@@ -239,8 +239,27 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
   const [instance, setInstance] = useState(null);
   const [hover, setHover] = useState(null);
 
+  const [hoveredId, setHoveredId] = useState(null);
+
   useEffect(() => { setNodes(graphNodes); }, [graphNodes, setNodes]);
-  useEffect(() => { setEdges(graphEdges); }, [graphEdges, setEdges]);
+  useEffect(() => {
+    if (!hoveredId) {
+      setEdges(graphEdges);
+      return;
+    }
+    setEdges(
+      graphEdges.map((edge) => {
+        const connected = edge.source === hoveredId || edge.target === hoveredId;
+        return {
+          ...edge,
+          style: {
+            ...(edge.style || {}),
+            opacity: connected ? 1 : 0.18,
+          },
+        };
+      }),
+    );
+  }, [graphEdges, hoveredId, setEdges]);
   useEffect(() => {
     if (!instance || !graphNodes.length) return undefined;
     const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 }));
@@ -261,9 +280,15 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
         nodes={nodes} edges={edges} nodeTypes={nodeTypes}
         onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
         onNodeClick={(_, node) => onNodeClick?.(node)}
-        onNodeMouseEnter={(event, node) => setHover({ data: node.data, x: event.clientX, y: event.clientY })}
+        onNodeMouseEnter={(event, node) => {
+          setHoveredId(node.id);
+          setHover({ data: node.data, x: event.clientX, y: event.clientY });
+        }}
         onNodeMouseMove={(event) => setHover((h) => (h ? { ...h, x: event.clientX, y: event.clientY } : h))}
-        onNodeMouseLeave={() => setHover(null)}
+        onNodeMouseLeave={() => {
+          setHoveredId(null);
+          setHover(null);
+        }}
         onInit={(inst) => { setInstance(inst); onInstance?.(inst); }}
         fitView minZoom={0.15} maxZoom={1.6} proOptions={{ hideAttribution: true }} aria-label={ariaLabel}
         onlyRenderVisibleElements
@@ -361,7 +386,7 @@ export default function ArchitecturePanel({ owner, repo, branch, branches = [], 
     <section className="mt-6 space-y-4 transition-opacity duration-300">
       <PanelHeader architecture={architecture} owner={owner} repo={repo} branch={branch} branches={branches} onBranchChange={onBranchChange} regenerate={regenerate} />
 
-      <SystemView architecture={architecture} repo={repo} />
+      <SystemView architecture={architecture} owner={owner} repo={repo} branch={branch} onOpenInCode={onOpenInCode} />
     </section>
   );
 }
@@ -404,9 +429,18 @@ function PanelHeader({ architecture, owner, repo, branch, branches, onBranchChan
 /* ========================================================================
    SYSTEM VIEW — minimal, 5–15 major nodes, clear directional flow
    ======================================================================== */
+function semanticLayerFor(node) {
+  const type = String(node?.nodeType || node?.type || "").toLowerCase();
+  const label = String(node?.label || "").toLowerCase();
+  if (["user", "frontend", "application"].includes(type) || /\b(frontend|client|ui|pages?)\b/.test(label)) return 0;
+  if (["api", "routes"].includes(type) || /\b(api|route|router|endpoint|express)\b/.test(label)) return 1;
+  if (["backend", "controller", "service", "logic", "module", "feature"].includes(type) || /\b(controller|service|logic|backend|server)\b/.test(label)) return 2;
+  if (["database", "external", "ai", "security", "infrastructure"].includes(type) || /\b(mongo|database|github|gemini|ai|external)\b/.test(label)) return 3;
+  if (["model", "utility", "file", "folder"].includes(type) || /\b(config|util|helper|model|schema|root)\b/.test(label)) return 4;
+  return null;
+}
+
 function layerLayout(nodes, edges) {
-  // System graphs can legitimately contain cycles. A longest-path layout keeps
-  // raising levels for those cycles, so use each node's first BFS level instead.
   const bySource = new Map(nodes.map((node) => [node.id, []]));
   const incoming = new Map(nodes.map((node) => [node.id, 0]));
   edges.forEach((edge) => {
@@ -428,36 +462,158 @@ function layerLayout(nodes, edges) {
   nodes.forEach((node) => { if (!level.has(node.id)) visit(node.id); });
 
   const lanes = new Map();
-  nodes.forEach((node) => { const lane = level.get(node.id) || 0; lanes.set(lane, [...(lanes.get(lane) || []), node]); });
+  nodes.forEach((node) => {
+    const semantic = semanticLayerFor(node);
+    const lane = semantic !== null ? semantic : (level.get(node.id) || 0);
+    lanes.set(lane, [...(lanes.get(lane) || []), node]);
+  });
   return nodes.map((node) => {
-    const lane = level.get(node.id) || 0;
+    const semantic = semanticLayerFor(node);
+    const lane = semantic !== null ? semantic : (level.get(node.id) || 0);
     const row = lanes.get(lane) || [];
     const index = row.findIndex((item) => item.id === node.id);
     const column = index % 4;
     const laneRow = Math.floor(index / 4);
-    const rowWidth = Math.min(row.length, 4) * 250;
-    return { ...node, position: { x: column * 250 - (rowWidth - 250) / 2, y: lane * 195 + laneRow * 115 } };
+    const rowWidth = Math.min(row.length, 4) * 265;
+    return { ...node, position: { x: column * 265 - (rowWidth - 265) / 2, y: lane * 185 + laneRow * 115 } };
   });
 }
 
 function isRuntimeFlowEdge(edge) {
   if (edge?.flowType === "runtime") return true;
   const rel = String(edge?.relationship || "").toLowerCase();
-  return ["calls", "sends data to", "returns data to", "queries", "streams to"].includes(rel);
+  return ["calls", "sends data to", "returns data to", "queries", "streams to", "dispatches", "api request"].includes(rel);
 }
 
-function SystemView({ architecture, repo }) {
+function formatInlineMarkdown(text = "") {
+  const parts = [];
+  const regex = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let last = 0;
+  let match;
+  let key = 0;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(<strong key={key++} className="font-semibold text-slate-900">{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(
+        <code key={key++} className="rounded border border-blue-100 bg-blue-50/70 px-1.5 py-0.5 font-mono text-[11px] text-blue-800">
+          {token.slice(1, -1)}
+        </code>,
+      );
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+function ArchitectureMarkdown({ content = "" }) {
+  const lines = String(content).replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let listItems = [];
+
+  const flushList = (keyPrefix) => {
+    if (!listItems.length) return;
+    blocks.push(
+      <ul key={`list-${keyPrefix}`} className="space-y-2 pl-1">
+        {listItems.map((item, idx) => (
+          <li key={idx} className="flex items-start gap-2 text-xs leading-5 text-slate-700">
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#2563EB]" />
+            <span className="min-w-0 flex-1">{formatInlineMarkdown(item)}</span>
+          </li>
+        ))}
+      </ul>,
+    );
+    listItems = [];
+  };
+
+  lines.forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line) {
+      flushList(idx);
+      return;
+    }
+    const bullet = line.match(/^(?:[-*]|\d+\.)\s+(.+)$/);
+    if (bullet) {
+      listItems.push(bullet[1]);
+      return;
+    }
+    flushList(idx);
+    const heading = line.match(/^#{1,4}\s+(.+)$/);
+    if (heading) {
+      blocks.push(
+        <h4 key={`h-${idx}`} className="pt-2 text-xs font-bold uppercase tracking-wide text-[#08152F]">
+          {formatInlineMarkdown(heading[1])}
+        </h4>,
+      );
+      return;
+    }
+    blocks.push(
+      <p key={`p-${idx}`} className="text-xs leading-6 text-slate-700">
+        {formatInlineMarkdown(line)}
+      </p>,
+    );
+  });
+  flushList("end");
+
+  return <div className="max-h-[360px] space-y-2.5 overflow-y-auto pr-1">{blocks}</div>;
+}
+
+function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
   const [selected, setSelected] = useState(null);
   const [instance, setInstance] = useState(null);
+  const [showDependencies, setShowDependencies] = useState(true);
+  const [showRuntime, setShowRuntime] = useState(true);
+  const [fileSearch, setFileSearch] = useState("");
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiAnswer, setAiAnswer] = useState("");
+  const [aiError, setAiError] = useState("");
   const base = architecture?.views?.system || { nodes: [], edges: [], emptyState: "" };
+
+  const searchMatches = useMemo(() => {
+    const q = fileSearch.trim().toLowerCase();
+    if (!q) return [];
+    const matches = [];
+    for (const node of base.nodes || []) {
+      const files = (node.files || []).filter((fp) => fp.toLowerCase().includes(q));
+      if (files.length || String(node.label || "").toLowerCase().includes(q)) {
+        matches.push({ node, files: files.slice(0, 4) });
+      }
+    }
+    return matches.slice(0, 6);
+  }, [base.nodes, fileSearch]);
+
+  const highlightedNodeIds = useMemo(() => {
+    if (!fileSearch.trim()) return new Set();
+    return new Set(searchMatches.map((m) => m.node.id));
+  }, [fileSearch, searchMatches]);
 
   const { graphNodes, graphEdges } = useMemo(() => {
     const rawNodes = [...base.nodes];
-    const rawEdges = [...base.edges];
+    const seenEdges = new Set();
+    const rawEdges = [...base.edges].filter((e) => {
+      const runtime = isRuntimeFlowEdge(e);
+      if (runtime && !showRuntime) return false;
+      if (!runtime && !showDependencies) return false;
+      const key = `${e.source}|${e.target}|${e.relationship || "imports"}`;
+      if (seenEdges.has(key)) return false;
+      seenEdges.add(key);
+      return true;
+    });
     const positioned = layerLayout(rawNodes, rawEdges);
     const nodes = positioned.map((n) => ({
       id: n.id, type: "flow", position: n.position,
-      data: { ...n, label: n.label, nodeType: n.type, sub: n.role, emphasis: selected?.id === n.id, tooltip: n.confidence === "medium" ? "Inferred" : "Detected" },
+      data: {
+        ...n,
+        label: n.label,
+        nodeType: n.type,
+        sub: n.role,
+        emphasis: selected?.id === n.id || highlightedNodeIds.has(n.id),
+        tooltip: n.confidence === "medium" ? "Inferred" : "Detected",
+      },
     }));
     const edges = rawEdges.map((e) => {
       const runtime = isRuntimeFlowEdge(e);
@@ -496,14 +652,58 @@ function SystemView({ architecture, repo }) {
           stroke: strokeColor,
           strokeWidth: runtime ? 2.2 : 1.8,
           strokeDasharray: runtime ? undefined : "6 4",
-          opacity: connected ? 1 : 0.28,
+          opacity: connected ? 1 : 0.25,
         },
       };
     });
     return { graphNodes: nodes, graphEdges: edges };
-  }, [base, selected]);
+  }, [base, selected, showDependencies, showRuntime, highlightedNodeIds]);
 
-  const detail = useMemo(() => (selected ? systemNodeDetail(selected, architecture) : null), [selected, architecture]);
+  const detail = useMemo(() => (selected ? systemNodeDetail(selected, architecture, base.edges) : null), [selected, architecture, base.edges]);
+
+  const explainWithAI = useCallback(async (customQuestion = "") => {
+    if (!owner || !repo) return;
+    setAiOpen(true);
+    setAiLoading(true);
+    setAiAnswer("");
+    setAiError("");
+    const componentContext = selected
+      ? `Selected component: ${selected.label} (type: ${selected.type || selected.nodeType}, role: ${selected.role || "N/A"}, files: ${(selected.files || []).slice(0, 8).join(", ")}).`
+      : `System overview nodes: ${(base.nodes || []).map((n) => `${n.label} (${n.role || n.type})`).join("; ")}.`;
+    const prompt = customQuestion
+      ? `${customQuestion}\n\nContext from verified Architecture View: ${componentContext}`
+      : `Explain this repository's System Architecture in simple words based only on these verified components and connections: ${componentContext}`;
+    let acc = "";
+    try {
+      await streamChatMessage(
+        owner,
+        repo,
+        { branch: branch || "", question: prompt, context: { scope: "architecture" } },
+        {
+          onToken: (tok) => {
+            acc += tok;
+            setAiAnswer(acc);
+          },
+          onDone: (meta) => {
+            if (!acc && meta?.answer) setAiAnswer(meta.answer);
+          },
+        },
+      );
+    } catch (err) {
+      setAiError(err?.message || "Unable to explain architecture right now.");
+    } finally {
+      setAiLoading(false);
+    }
+  }, [owner, repo, branch, selected, base.nodes]);
+
+  const resetView = () => {
+    setSelected(null);
+    setShowDependencies(true);
+    setShowRuntime(true);
+    setFileSearch("");
+    setAiOpen(false);
+    instance?.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 });
+  };
 
   const legend = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
@@ -526,28 +726,128 @@ function SystemView({ architecture, repo }) {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
         <div>
           <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">System View</p>
-          <p className="mt-1 text-sm text-slate-500">The major parts of this repository and their verified dependency & flow direction.</p>
+          <p className="mt-1 text-sm text-slate-500">Layered repository architecture with verified dependencies and runtime flows.</p>
         </div>
-        <span className="flex gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowDependencies((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${showDependencies ? "border-slate-300 bg-slate-100 text-slate-800" : "border-slate-200 bg-white text-slate-400"}`}
+          >
+            Deps
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRuntime((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold transition ${showRuntime ? "border-blue-200 bg-blue-50 text-blue-700" : "border-slate-200 bg-white text-slate-400"}`}
+          >
+            Runtime
+          </button>
+          <SmallButton label="Explain" onClick={() => explainWithAI()} icon={Sparkles} />
+          <SmallButton label="Reset" onClick={resetView} icon={RotateCcw} />
           <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 })} icon={Maximize2} />
           <SmallButton label="PDF" onClick={() => exportGraphPdf(`${repo}-system.pdf`, graphNodes, graphEdges, `${repo} — System Architecture`)} icon={Download} />
-        </span>
+        </div>
       </div>
-      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_340px]">
         <ArchitectureGraph
           graphNodes={graphNodes} graphEdges={graphEdges}
-          onNodeClick={(node) => setSelected(node.data)} onInstance={setInstance}
-          emptyMessage={base.emptyState} ariaLabel="System architecture graph" height="h-[420px] sm:h-[520px]"
+          onNodeClick={(node) => { setSelected(node.data); setAiOpen(false); }} onInstance={setInstance}
+          emptyMessage={base.emptyState} ariaLabel="System architecture graph" height="h-[420px] sm:h-[540px]"
           legend={legend}
         />
         <aside className="border-t border-slate-200 p-5 lg:border-l lg:border-t-0">
-          {detail ? (
-            <SystemDetail detail={detail} onClose={() => setSelected(null)} />
+          <label className="mb-4 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 focus-within:border-blue-400 focus-within:bg-white">
+            <Search size={14} className="shrink-0 text-slate-400" />
+            <input
+              type="search"
+              value={fileSearch}
+              onChange={(e) => setFileSearch(e.target.value)}
+              placeholder="Search files or components..."
+              aria-label="Search architecture files"
+              className="w-full min-w-0 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+            />
+          </label>
+
+          {fileSearch.trim() && (
+            <div className="mb-4 rounded-xl border border-blue-100 bg-blue-50/50 p-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700">
+                Matches ({searchMatches.length})
+              </p>
+              {searchMatches.length ? (
+                <ul className="mt-2 space-y-2">
+                  {searchMatches.map(({ node, files }) => (
+                    <li key={node.id} className="text-xs">
+                      <button
+                        type="button"
+                        onClick={() => { setSelected(node); setAiOpen(false); }}
+                        className="font-bold text-slate-900 hover:text-blue-700"
+                      >
+                        {node.label}
+                      </button>
+                      {files.map((fp) => (
+                        <p key={fp} className="truncate font-mono text-[10px] text-slate-500" title={fp}>
+                          {fp}
+                        </p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-xs text-slate-500">No matching files found.</p>
+              )}
+            </div>
+          )}
+
+          {aiOpen ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">AI Architecture Guide</p>
+                <button type="button" onClick={() => setAiOpen(false)} aria-label="Close AI explanation" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+                  <X size={15} />
+                </button>
+              </div>
+              {aiLoading && !aiAnswer ? (
+                <div className="flex items-center gap-2 py-4 text-xs text-slate-500">
+                  <Loader2 size={14} className="animate-spin text-blue-600" />
+                  Analyzing architecture context...
+                </div>
+              ) : aiError ? (
+                <p className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700">{aiError}</p>
+              ) : (
+                <ArchitectureMarkdown content={aiAnswer} />
+              )}
+              <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                {[
+                  "Why is this component needed?",
+                  "How does this component connect to the others?",
+                  "Explain this request flow in simple words.",
+                ].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => explainWithAI(q)}
+                    className="block w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left text-[11px] font-semibold text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-800"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : detail ? (
+            <SystemDetail
+              detail={detail}
+              onClose={() => setSelected(null)}
+              onExplain={() => explainWithAI()}
+              onOpenInCode={onOpenInCode}
+            />
           ) : (
             <div>
               <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Overview</p>
               <p className="mt-3 text-sm leading-7 text-slate-600">{architecture?.summary}</p>
-              <p className="mt-4 text-xs leading-5 text-slate-400">Select a component to see its technologies, modules and key files — then jump into its dependencies.</p>
+              <p className="mt-4 text-xs leading-5 text-slate-400">
+                Click any component to inspect its files and connections, hover to highlight paths, or click Explain for an AI walkthrough.
+              </p>
             </div>
           )}
         </aside>
@@ -556,23 +856,32 @@ function SystemView({ architecture, repo }) {
   );
 }
 
-function systemNodeDetail(node, architecture) {
+function systemNodeDetail(node, architecture, edges = []) {
   const dv = architecture?.dependencyView || { files: [], modules: [] };
   const type = node.nodeType || node.type;
   const evidence = (architecture?.technologyEvidence || []).filter((item) => item.confidence === "confirmed" && (node.technologies || []).includes(item.name));
   const files = (node.files || []).map((filePath) => dv.files.find((file) => file.path === filePath) || { name: filePath.split("/").pop(), path: filePath });
   const ranked = [...files].sort((a, b) => a.path.localeCompare(b.path));
   const modules = [...new Set(ranked.map((f) => f.path.split("/").slice(0, 2).join("/").split("/").pop()))].slice(0, 5);
+  const allNodes = architecture?.views?.system?.nodes || [];
+  const labelFor = (id) => allNodes.find((n) => n.id === id)?.label || id;
+  const dependsOn = [...new Set(edges.filter((e) => e.source === node.id).map((e) => labelFor(e.target)))];
+  const usedBy = [...new Set(edges.filter((e) => e.target === node.id).map((e) => labelFor(e.source)))];
   return {
     label: node.label, type, role: node.role,
     technologies: evidence.map((item) => `${item.name} (${item.file})`),
     modules,
-    files: ranked.slice(0, 5).map((f) => ({ name: f.name, path: f.path })),
+    dependsOn,
+    usedBy,
+    files: ranked.map((f) => ({ name: f.name, path: f.path })),
     hasFiles: ranked.length > 0,
   };
 }
 
-function SystemDetail({ detail, onClose }) {
+function SystemDetail({ detail, onClose, onExplain, onOpenInCode }) {
+  const [expanded, setExpanded] = useState(false);
+  const visibleFiles = expanded ? detail.files : detail.files.slice(0, 5);
+
   return (
     <div>
       <div className="flex items-start justify-between gap-3">
@@ -584,18 +893,51 @@ function SystemDetail({ detail, onClose }) {
       </div>
       <dl className="mt-4 space-y-3 text-sm">
         <DetailRow label="Type" value={cap(detail.type)} />
-        {detail.role ? <DetailRow label="Role" value={detail.role} /> : null}
+        {detail.role ? <DetailRow label="Purpose" value={detail.role} /> : null}
+        {detail.dependsOn?.length ? <DetailRow label="Depends On" value={detail.dependsOn.join(", ")} /> : null}
+        {detail.usedBy?.length ? <DetailRow label="Used By" value={detail.usedBy.join(", ")} /> : null}
         {detail.technologies.length ? <DetailRow label="Technologies" value={detail.technologies.join(", ")} /> : null}
         {detail.modules.length ? <DetailRow label="Modules" value={detail.modules.join(", ")} /> : null}
         {detail.files.length ? (
           <div>
-            <dt className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">Important files</dt>
-            <dd className="mt-1 space-y-1">
-              {detail.files.map((f) => <p key={f.path} className="truncate text-xs font-semibold text-slate-600" title={f.path}>{f.name}</p>)}
+            <dt className="text-[10px] font-bold uppercase tracking-[.13em] text-slate-400">
+              Files ({detail.files.length})
+            </dt>
+            <dd className="mt-1.5 space-y-1">
+              {visibleFiles.map((f) => (
+                <button
+                  key={f.path}
+                  type="button"
+                  onClick={() => onOpenInCode?.(f.path)}
+                  title={f.path}
+                  className="block w-full truncate text-left text-xs font-semibold text-slate-600 transition hover:text-blue-700"
+                >
+                  {f.name}
+                </button>
+              ))}
+              {detail.files.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setExpanded((v) => !v)}
+                  className="mt-1 text-[11px] font-bold text-blue-700 hover:underline"
+                >
+                  {expanded ? "Show fewer files" : `Show all ${detail.files.length} files`}
+                </button>
+              )}
             </dd>
           </div>
         ) : null}
       </dl>
+      {onExplain && (
+        <button
+          type="button"
+          onClick={onExplain}
+          className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-bold text-blue-700 transition hover:bg-blue-100"
+        >
+          <Sparkles size={14} />
+          Explain this component
+        </button>
+      )}
     </div>
   );
 }

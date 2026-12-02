@@ -21,7 +21,7 @@ const { buildApplicationFlow } = require("./flowAnalyzer");
 
 // Increment this when changing architecture analysis logic.
 // This prevents older cached architecture results from being reused.
-const ANALYSIS_VERSION = 3;
+const ANALYSIS_VERSION = 4;
 
 const cleanId = (value) =>
   String(value).replace(/[^a-zA-Z0-9_-]/g, "-");
@@ -396,31 +396,6 @@ function groupForFile(file) {
   }
 
   if (
-    /ui component|page or view/.test(role.toLowerCase()) ||
-    layer === "frontend" ||
-    /(^|\/)(frontend|client)\//i.test(filePath)
-  ) {
-    return {
-      id: "system-frontend",
-      label: "Frontend",
-      type: "frontend",
-      role: "UI components and pages found in the repository",
-    };
-  }
-
-  if (
-    /utility|helper|library/.test(role.toLowerCase()) ||
-    /(^|\/)(utils?|helpers?|lib)\//i.test(lowerPath)
-  ) {
-    return {
-      id: "system-utilities",
-      label: "Utilities",
-      type: "utility",
-      role: "Utility and helper source files",
-    };
-  }
-
-  if (
     /configuration/.test(role.toLowerCase()) ||
     /(^|\/)(config|configs)\//i.test(lowerPath) ||
     /\.(config|conf)\.[^.]+$/i.test(filePath)
@@ -430,6 +405,54 @@ function groupForFile(file) {
       label: "Configuration",
       type: "utility",
       role: "Configuration source files",
+    };
+  }
+
+  if (
+    /utility|helper|library/.test(role.toLowerCase()) ||
+    /(^|\/)(utils?|helpers?|lib|hooks|context|store)\//i.test(lowerPath)
+  ) {
+    return {
+      id: "system-utilities",
+      label: "Utilities & Lib",
+      type: "utility",
+      role: "Shared utilities, hooks, and client/server helper modules",
+    };
+  }
+
+  if (
+    /page or view/.test(role.toLowerCase()) ||
+    /(^|\/)(pages|views|screens)\//i.test(lowerPath)
+  ) {
+    return {
+      id: "system-pages",
+      label: "Pages & Views",
+      type: "frontend",
+      role: "Route pages and screen views",
+    };
+  }
+
+  if (
+    /ui component/.test(role.toLowerCase()) ||
+    /(^|\/)components\//i.test(lowerPath)
+  ) {
+    return {
+      id: "system-components",
+      label: "UI Components",
+      type: "frontend",
+      role: "Reusable UI components",
+    };
+  }
+
+  if (
+    layer === "frontend" ||
+    /(^|\/)(frontend|client)\//i.test(filePath)
+  ) {
+    return {
+      id: "system-frontend",
+      label: "Frontend",
+      type: "frontend",
+      role: "Frontend entry and application shell",
     };
   }
 
