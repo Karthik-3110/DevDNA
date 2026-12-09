@@ -1,6 +1,7 @@
 const { getCachedDerived, cacheDerived } = require("../../services/githubService");
 const { isManifest, roleForPath } = require("./fileClassifier");
 const { buildArchitecture, ANALYSIS_VERSION } = require("./architectureBuilder");
+const { generateAiArchitecture } = require("./aiArchitectureService");
 const { readSnapshotFiles } = require("../../services/repositorySnapshotService");
 
 const MAX_FILES = 150;
@@ -242,10 +243,18 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
 
   // Build architecture from the selected repository files
   const analysis = buildArchitecture(loaded);
-  console.log(`[Architecture] Analysis computed in ${Date.now() - tBuild}ms for ${loaded.length} files`);
+  const aiInsights = await generateAiArchitecture({
+    owner,
+    repo,
+    branch,
+    analysis,
+    files: loaded,
+  }).catch(() => null);
+  console.log(`[Architecture] Analysis computed in ${Date.now() - tBuild}ms for ${loaded.length} files (AI: ${aiInsights ? "yes" : "no"})`);
 
   const result = {
     ...analysis,
+    aiInsights,
     repository: { owner, repo },
     branch,
     analyzedAt: new Date().toISOString(),

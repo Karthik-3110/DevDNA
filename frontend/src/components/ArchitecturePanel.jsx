@@ -1,5 +1,5 @@
 import "@xyflow/react/dist/style.css";
-import { Background, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesState, useNodesState } from "@xyflow/react";
+import { Background, Handle, MarkerType, MiniMap, Position, ReactFlow, useEdgesState, useNodesInitialized, useNodesState, useReactFlow } from "@xyflow/react";
 import { jsPDF } from "jspdf";
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, CircleDot, Crosshair, Database, Download, FileCode2,
@@ -7,6 +7,7 @@ import {
   RotateCcw, Search, ServerCog, ShieldCheck, Sparkles, X, Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { exportArchitectureVectorPdf } from "../lib/architecturePdfExport";
 import { fetchRepositoryArchitecture, streamChatMessage } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
 
@@ -16,6 +17,8 @@ import { getProfileErrorMessage } from "../lib/profileErrors";
 
 const MAX_GRAPH_NODES = 60;
 const MAX_ROW = 14;
+const FLOW_NODE_WIDTH = 210;
+const FLOW_NODE_HEIGHT = 82;
 
 const COLORS = {
   user: "#60a5fa", frontend: "#2563eb", api: "#3b82f6", backend: "#10284b", controller: "#1e40af",
@@ -63,7 +66,7 @@ function FlowNode({ data }) {
   const color = COLORS[type] || COLORS.file;
   return (
     <div
-      className={`w-[188px] rounded-xl border bg-white px-3 py-2.5 shadow-sm transition-all duration-150 ${
+      className={`arch-node-card w-[210px] rounded-xl border bg-white px-3 py-2.5 shadow-sm transition-all duration-150 ${
         data.muted ? "opacity-30" : ""
       } ${
         data.emphasis
@@ -71,12 +74,12 @@ function FlowNode({ data }) {
           : "border-slate-200 hover:-translate-y-0.5 hover:border-blue-300 hover:shadow-md"
       }`}
     >
-      <Handle type="target" position={Position.Top} className="!h-1.5 !w-1.5 !border-0" style={{ background: color }} />
+      <Handle type="target" position={data.direction === "LR" ? Position.Left : Position.Top} className="!h-1.5 !w-1.5 !border-0" style={{ background: color }} />
       <div className="flex items-start gap-2">
         <Icon size={15} className="mt-0.5 shrink-0" style={{ color }} />
         <div className="min-w-0">
-          <p className="truncate text-xs font-extrabold text-slate-800">{data.label}</p>
-          <p className="mt-0.5 truncate text-[10px] font-medium text-slate-500">{data.sub || data.role || type}</p>
+          <p className="break-words text-xs font-extrabold leading-4 text-slate-800">{data.label}</p>
+          <p className="mt-0.5 line-clamp-2 break-words text-[10px] font-medium leading-3.5 text-slate-500">{data.sub || data.role || type}</p>
           {data.badge ? (
             <span className={`mt-1 inline-block rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${RADIUS_STYLE[data.badge] || RADIUS_STYLE.Low}`}>
               {data.badge}
@@ -84,7 +87,7 @@ function FlowNode({ data }) {
           ) : null}
         </div>
       </div>
-      <Handle type="source" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0" style={{ background: color }} />
+      <Handle type="source" position={data.direction === "LR" ? Position.Right : Position.Bottom} className="!h-1.5 !w-1.5 !border-0" style={{ background: color }} />
     </div>
   );
 }
@@ -233,13 +236,34 @@ function download(name, body, type) {
 }
 
 /* ----------------------- ReactFlow graph shell ----------------------- */
+function FitViewController({ graphNodes }) {
+  const nodesInitialized = useNodesInitialized();
+  const { fitView } = useReactFlow();
+  const lastSignatureRef = useRef("");
+
+  useEffect(() => {
+    if (!nodesInitialized || !graphNodes.length) return undefined;
+    const signature = graphNodes
+      .map((n) => `${n.id}:${Math.round(n.position?.x || 0)},${Math.round(n.position?.y || 0)}`)
+      .join("|");
+    if (lastSignatureRef.current === signature) return undefined;
+    lastSignatureRef.current = signature;
+    const frame = window.requestAnimationFrame(() => {
+      fitView({ padding: 0.22, duration: 250, minZoom: 0.15, maxZoom: 1.1 });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [nodesInitialized, graphNodes, fitView]);
+
+  return null;
+}
+
 function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, emptyMessage, ariaLabel, height = "h-[420px] sm:h-[560px]", legend = null }) {
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
   const [instance, setInstance] = useState(null);
   const [hover, setHover] = useState(null);
-
   const [hoveredId, setHoveredId] = useState(null);
+  const containerRef = useRef(null);
 
   useEffect(() => { setNodes(graphNodes); }, [graphNodes, setNodes]);
   useEffect(() => {
@@ -261,10 +285,15 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
     );
   }, [graphEdges, hoveredId, setEdges]);
   useEffect(() => {
-    if (!instance || !graphNodes.length) return undefined;
-    const frame = window.requestAnimationFrame(() => instance.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [instance, graphNodes.length]);
+    if (!instance || !containerRef.current || typeof ResizeObserver === "undefined") return undefined;
+    let timer;
+    const observer = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => instance.fitView({ padding: 0.22, duration: 180, minZoom: 0.15, maxZoom: 1.1 }), 120);
+    });
+    observer.observe(containerRef.current);
+    return () => { observer.disconnect(); window.clearTimeout(timer); };
+  }, [instance]);
 
   if (!graphNodes.length) {
     return (
@@ -275,7 +304,7 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
     );
   }
   return (
-    <div className={`relative ${height} min-w-0 bg-slate-50`}>
+    <div ref={containerRef} className={`relative ${height} min-w-0 overflow-hidden bg-slate-50`}>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes}
         onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
@@ -291,8 +320,8 @@ function ArchitectureGraph({ graphNodes, graphEdges, onNodeClick, onInstance, em
         }}
         onInit={(inst) => { setInstance(inst); onInstance?.(inst); }}
         fitView minZoom={0.15} maxZoom={1.6} proOptions={{ hideAttribution: true }} aria-label={ariaLabel}
-        onlyRenderVisibleElements
       >
+        <FitViewController graphNodes={graphNodes} />
         <Background gap={20} size={1} color="#dbeafe" />
         <MiniMap nodeColor={(n) => COLORS[n.data?.nodeType || n.data?.type] || COLORS.file} maskColor="rgba(241,245,249,.72)" pannable zoomable />
       </ReactFlow>
@@ -382,11 +411,115 @@ export default function ArchitecturePanel({ owner, repo, branch, branches = [], 
   }
   if (error && !architecture) return <Failure message={error} retry={regenerate} />;
 
-  return (
-    <section className="mt-6 space-y-4 transition-opacity duration-300">
-      <PanelHeader architecture={architecture} owner={owner} repo={repo} branch={branch} branches={branches} onBranchChange={onBranchChange} regenerate={regenerate} />
+const ARCH_STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap');
 
-      <SystemView architecture={architecture} owner={owner} repo={repo} branch={branch} onOpenInCode={onOpenInCode} />
+  .arch-page {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  .arch-page h1,
+  .arch-page h2,
+  .arch-page h3,
+  .arch-page h4,
+  .arch-page .arch-heading {
+    font-family: 'Space Grotesk', sans-serif;
+    letter-spacing: -0.02em;
+  }
+
+  .arch-page code,
+  .arch-page pre,
+  .arch-page .font-mono,
+  .arch-page .arch-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  @keyframes archFadeUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  @keyframes archNodeIn {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: scale(1); }
+  }
+
+  @keyframes archPanelSlide {
+    from { opacity: 0; transform: translateX(8px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  .arch-page .arch-enter {
+    animation: archFadeUp 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .arch-page .arch-stagger-2 {
+    animation: archFadeUp 320ms 60ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .arch-page .arch-panel-in {
+    animation: archPanelSlide 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .arch-page .react-flow__edges {
+    z-index: 1;
+  }
+
+  .arch-page .react-flow__node {
+    z-index: 2;
+    transition: opacity 180ms ease;
+  }
+
+  .arch-page .arch-node-card {
+    animation: archNodeIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .arch-page .react-flow__node:hover {
+    z-index: 10 !important;
+    filter: drop-shadow(0 6px 14px rgba(37, 99, 235, 0.14));
+  }
+
+  .arch-page .react-flow__edge-path {
+    transition: opacity 200ms ease, stroke-width 200ms ease;
+  }
+
+  .arch-page button {
+    transition: transform 140ms ease, background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .arch-page button:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .arch-page .arch-enter,
+    .arch-page .arch-stagger-2,
+    .arch-page .arch-panel-in,
+    .arch-page .arch-node-card {
+      animation: none !important;
+      transition: none !important;
+    }
+    .arch-page .react-flow__node,
+    .arch-page .react-flow__edge-path,
+    .arch-page button {
+      transition: none !important;
+    }
+    .arch-page button:active:not(:disabled) {
+      transform: none !important;
+    }
+  }
+`;
+
+  return (
+    <section className="arch-page mt-6 space-y-4">
+      <style>{ARCH_STYLES}</style>
+      <div className="arch-enter">
+        <PanelHeader architecture={architecture} owner={owner} repo={repo} branch={branch} branches={branches} onBranchChange={onBranchChange} regenerate={regenerate} />
+      </div>
+
+      <div className="arch-stagger-2">
+        <SystemView architecture={architecture} owner={owner} repo={repo} branch={branch} onOpenInCode={onOpenInCode} />
+      </div>
     </section>
   );
 }
@@ -440,43 +573,93 @@ function semanticLayerFor(node) {
   return null;
 }
 
-function layerLayout(nodes, edges) {
-  const bySource = new Map(nodes.map((node) => [node.id, []]));
-  const incoming = new Map(nodes.map((node) => [node.id, 0]));
-  edges.forEach((edge) => {
-    if (!bySource.has(edge.source) || !incoming.has(edge.target)) return;
-    bySource.get(edge.source).push(edge.target);
-    incoming.set(edge.target, (incoming.get(edge.target) || 0) + 1);
-  });
-  const level = new Map();
-  const visit = (start, startLevel = 0) => {
-    const queue = [[start, startLevel]];
+// A deterministic, graph-aware layout shared by the canvas and PDF export.
+// It first ranks the directed graph, then reorders each rank by the median of
+// adjacent ranks. That keeps related nodes together without relying on random
+// positions and remains stable when filters or folder expansion change.
+function graphLayout(nodes, edges, { direction = "TB", semanticLayers = false } = {}) {
+  const byId = new Map(nodes.filter((node) => node?.id).map((node) => [node.id, node]));
+  const outgoing = new Map([...byId.keys()].map((id) => [id, []]));
+  const incoming = new Map([...byId.keys()].map((id) => [id, []]));
+  for (const edge of edges) {
+    if (!byId.has(edge?.source) || !byId.has(edge?.target) || edge.source === edge.target) continue;
+    outgoing.get(edge.source).push(edge.target);
+    incoming.get(edge.target).push(edge.source);
+  }
+
+  const rank = new Map();
+  if (semanticLayers) {
+    for (const node of byId.values()) rank.set(node.id, semanticLayerFor(node) ?? 0);
+  } else {
+    const indegree = new Map([...byId.keys()].map((id) => [id, incoming.get(id).length]));
+    const queue = [...byId.keys()].filter((id) => indegree.get(id) === 0).sort();
     while (queue.length) {
-      const [id, current] = queue.shift();
-      if (level.has(id)) continue;
-      level.set(id, Math.min(current, 3));
-      (bySource.get(id) || []).forEach((target) => { if (!level.has(target)) queue.push([target, current + 1]); });
+      const id = queue.shift();
+      const current = rank.get(id) || 0;
+      for (const target of outgoing.get(id)) {
+        rank.set(target, Math.max(rank.get(target) || 0, current + 1));
+        indegree.set(target, indegree.get(target) - 1);
+        if (indegree.get(target) === 0) queue.push(target);
+      }
+      queue.sort();
     }
-  };
-  nodes.filter((node) => incoming.get(node.id) === 0).forEach((node) => visit(node.id));
-  nodes.forEach((node) => { if (!level.has(node.id)) visit(node.id); });
+    // A cyclic import cannot be topologically ordered. Keep its members in a
+    // stable lane instead of letting their positions collapse to NaN.
+    let fallbackRank = Math.max(0, ...rank.values());
+    for (const id of byId.keys()) {
+      if (!rank.has(id)) rank.set(id, fallbackRank);
+      fallbackRank = Math.max(fallbackRank, rank.get(id));
+    }
+  }
 
   const lanes = new Map();
-  nodes.forEach((node) => {
-    const semantic = semanticLayerFor(node);
-    const lane = semantic !== null ? semantic : (level.get(node.id) || 0);
-    lanes.set(lane, [...(lanes.get(lane) || []), node]);
-  });
-  return nodes.map((node) => {
-    const semantic = semanticLayerFor(node);
-    const lane = semantic !== null ? semantic : (level.get(node.id) || 0);
-    const row = lanes.get(lane) || [];
-    const index = row.findIndex((item) => item.id === node.id);
-    const column = index % 4;
-    const laneRow = Math.floor(index / 4);
-    const rowWidth = Math.min(row.length, 4) * 265;
-    return { ...node, position: { x: column * 265 - (rowWidth - 265) / 2, y: lane * 185 + laneRow * 115 } };
-  });
+  for (const node of byId.values()) {
+    const lane = rank.get(node.id) || 0;
+    lanes.set(lane, [...(lanes.get(lane) || []), node.id]);
+  }
+  const laneKeys = [...lanes.keys()].sort((a, b) => a - b);
+  laneKeys.forEach((lane) => lanes.get(lane).sort((a, b) => String(byId.get(a).label || a).localeCompare(String(byId.get(b).label || b))));
+
+  // Two inexpensive barycentric passes substantially reduce crossings for
+  // ordinary repository graphs while preserving deterministic ordering.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const order = new Map();
+    laneKeys.forEach((lane) => lanes.get(lane).forEach((id, index) => order.set(id, index)));
+    for (const lane of laneKeys) {
+      lanes.get(lane).sort((a, b) => {
+        const median = (id) => {
+          const neighbours = [...incoming.get(id), ...outgoing.get(id)].filter((other) => rank.get(other) !== lane);
+          if (!neighbours.length) return order.get(id) || 0;
+          return neighbours.reduce((sum, other) => sum + (order.get(other) || 0), 0) / neighbours.length;
+        };
+        return median(a) - median(b) || String(byId.get(a).label || a).localeCompare(String(byId.get(b).label || b));
+      });
+    }
+  }
+
+  const positions = new Map();
+  let primaryOffset = 0;
+  const maxPerLane = direction === "LR" ? 4 : 5;
+  for (const lane of laneKeys) {
+    const ids = lanes.get(lane);
+    const rows = Math.ceil(ids.length / maxPerLane);
+    for (let index = 0; index < ids.length; index += 1) {
+      const cross = index % maxPerLane;
+      const row = Math.floor(index / maxPerLane);
+      const inRow = Math.min(maxPerLane, ids.length - row * maxPerLane);
+      const crossOffset = (cross - (inRow - 1) / 2) * (direction === "LR" ? 118 : 254);
+      positions.set(ids[index], direction === "LR"
+        ? { x: primaryOffset, y: crossOffset + row * 118 }
+        : { x: crossOffset, y: primaryOffset + row * 142 });
+    }
+    primaryOffset += (direction === "LR" ? FLOW_NODE_WIDTH + 96 : FLOW_NODE_HEIGHT + 92) + Math.max(0, rows - 1) * (direction === "LR" ? 34 : 48);
+  }
+
+  return [...byId.values()].map((node) => ({
+    ...node,
+    position: positions.get(node.id) || { x: 0, y: 0 },
+    direction,
+  }));
 }
 
 function isRuntimeFlowEdge(edge) {
@@ -561,17 +744,76 @@ function ArchitectureMarkdown({ content = "" }) {
   return <div className="max-h-[360px] space-y-2.5 overflow-y-auto pr-1">{blocks}</div>;
 }
 
+function toMermaidDiagram(graphNodes = [], graphEdges = []) {
+  const safeId = (id) => String(id || "node").replace(/[^a-zA-Z0-9_]/g, "_");
+  const safeLabel = (text) => String(text || "Node").replace(/"/g, "'");
+  const lines = ["flowchart TD"];
+  for (const n of graphNodes) {
+    lines.push(`  ${safeId(n.id)}["${safeLabel(n.data?.label || n.id)}"]`);
+  }
+  for (const e of graphEdges) {
+    const label = safeLabel(e.label || "connects");
+    const arrow = e.style?.strokeDasharray ? `-.->|"${label}"|` : `-->|"${label}"|`;
+    lines.push(`  ${safeId(e.source)} ${arrow} ${safeId(e.target)}`);
+  }
+  return lines.join("\n");
+}
+
+function validateGraph(nodes = [], edges = []) {
+  const seenNodes = new Set();
+  const validNodes = [];
+  for (const node of nodes) {
+    if (!node?.id || seenNodes.has(node.id)) continue;
+    if (!Number.isFinite(node.position?.x) || !Number.isFinite(node.position?.y)) continue;
+    seenNodes.add(node.id);
+    const x = node.position.x;
+    const y = node.position.y;
+    validNodes.push({ ...node, type: node.type || "flow", position: { x, y } });
+  }
+  const seenEdges = new Set();
+  const validEdges = [];
+  for (const edge of edges) {
+    if (!edge?.source || !edge?.target || edge.source === edge.target) continue;
+    if (!seenNodes.has(edge.source) || !seenNodes.has(edge.target)) continue;
+    const key = `${edge.source}|${edge.target}|${edge.label || ""}`;
+    if (seenEdges.has(key)) continue;
+    seenEdges.add(key);
+    validEdges.push(edge);
+  }
+  return { graphNodes: validNodes, graphEdges: validEdges };
+}
+
+function folderForFile(filePath = "") {
+  const parts = String(filePath).split("/").filter(Boolean);
+  if (parts.length <= 1) return "root";
+  return parts.slice(0, Math.min(2, parts.length - 1)).join("/");
+}
+
 function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
+  const [viewMode, setViewMode] = useState("system");
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState("");
   const [selected, setSelected] = useState(null);
   const [instance, setInstance] = useState(null);
   const [showDependencies, setShowDependencies] = useState(true);
   const [showRuntime, setShowRuntime] = useState(true);
+  const [depKindFilter, setDepKindFilter] = useState("all");
+  const [dependencyScope, setDependencyScope] = useState("all");
+  const [expandedFolders, setExpandedFolders] = useState(() => new Set());
   const [fileSearch, setFileSearch] = useState("");
   const [aiOpen, setAiOpen] = useState(false);
+  const [mermaidOpen, setMermaidOpen] = useState(false);
+  const [mermaidCopied, setMermaidCopied] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState("");
   const [aiError, setAiError] = useState("");
   const base = architecture?.views?.system || { nodes: [], edges: [], emptyState: "" };
+  const depBase = architecture?.views?.dependency || { nodes: [], edges: [], emptyState: "" };
+  const aiInsights = architecture?.aiInsights || null;
+  const workflows = useMemo(() => aiInsights?.workflows || [], [aiInsights]);
+  const activeWorkflow = useMemo(
+    () => workflows.find((w) => w.id === selectedWorkflowId) || workflows[0] || null,
+    [workflows, selectedWorkflowId],
+  );
 
   const searchMatches = useMemo(() => {
     const q = fileSearch.trim().toLowerCase();
@@ -592,9 +834,188 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
   }, [fileSearch, searchMatches]);
 
   const { graphNodes, graphEdges } = useMemo(() => {
+    if (viewMode === "dependency") {
+      const allFiles = depBase.nodes || [];
+      const fileById = new Map(allFiles.map((f) => [f.id, f]));
+      const filteredRawEdges = (depBase.edges || []).filter((e) => {
+        if (depKindFilter === "all") return true;
+        const kind = String(e.importKind || "import").toLowerCase();
+        return kind.includes(depKindFilter);
+      }).filter((e) => {
+        if (!selected || dependencyScope === "all") return true;
+        return dependencyScope === "outgoing" ? e.source === selected.id : e.target === selected.id;
+      });
+
+      // Group files by folder; expand only folders in expandedFolders (or matched by search)
+      const searchLower = fileSearch.trim().toLowerCase();
+      const folderMap = new Map();
+      for (const f of allFiles) {
+        const folder = folderForFile(f.path);
+        if (!folderMap.has(folder)) folderMap.set(folder, []);
+        folderMap.get(folder).push(f);
+      }
+
+      const activeFolders = new Set(expandedFolders);
+      if (searchLower) {
+        for (const [folder, list] of folderMap.entries()) {
+          if (list.some((f) => f.path.toLowerCase().includes(searchLower))) {
+            activeFolders.add(folder);
+          }
+        }
+      }
+
+      const displayItems = [];
+      const nodeForFileId = new Map();
+      for (const [folder, list] of folderMap.entries()) {
+        if (activeFolders.has(folder)) {
+          for (const f of list.slice(0, 15)) {
+            nodeForFileId.set(f.id, f.id);
+            displayItems.push({
+              id: f.id,
+              label: f.name || f.path.split("/").pop(),
+              type: roleType(f.role, f.component),
+              role: f.path,
+              files: [f.path],
+              folder,
+              isFolderNode: false,
+            });
+          }
+        } else {
+          const folderId = `folder:${folder}`;
+          for (const f of list) nodeForFileId.set(f.id, folderId);
+          displayItems.push({
+            id: folderId,
+            label: folder,
+            type: "folder",
+            role: `${list.length} file${list.length !== 1 ? "s" : ""} (click to expand)`,
+            files: list.map((f) => f.path),
+            folder,
+            isFolderNode: true,
+          });
+        }
+      }
+
+      const aggEdges = new Map();
+      for (const e of filteredRawEdges) {
+        const sId = nodeForFileId.get(e.source);
+        const tId = nodeForFileId.get(e.target);
+        if (!sId || !tId || sId === tId) continue;
+        const key = `${sId}|${tId}`;
+        const prev = aggEdges.get(key) || {
+          id: `dep-${sId}-${tId}`,
+          source: sId,
+          target: tId,
+          count: 0,
+          kind: e.importKind || "imports",
+        };
+        prev.count += 1;
+        aggEdges.set(key, prev);
+      }
+
+      const rawDepEdges = [...aggEdges.values()];
+      const positioned = graphLayout(displayItems.slice(0, MAX_GRAPH_NODES), rawDepEdges, { direction: "LR" });
+      const nodes = positioned.map((n) => ({
+        id: n.id,
+        type: "flow",
+        position: n.position,
+        data: {
+          ...n,
+          label: n.label,
+          nodeType: n.type,
+          sub: n.role,
+          badge: n.isFolderNode ? `${n.files.length}` : undefined,
+          emphasis: selected?.id === n.id || highlightedNodeIds.has(n.id),
+          direction: n.direction,
+          tooltip: n.isFolderNode ? "Click to expand folder" : "Click to focus dependencies",
+        },
+      }));
+
+      const edges = rawDepEdges.map((e) => {
+        const connected = !selected || e.source === selected.id || e.target === selected.id;
+        const showLabel = Boolean(selected && connected);
+        const label = e.count > 1 ? `${e.kind} (${e.count})` : e.kind;
+        return {
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          type: "smoothstep",
+          pathOptions: { borderRadius: 10, offset: 14 },
+          label: showLabel ? label : "",
+          data: { label },
+          markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: "#475569" },
+          labelStyle: { fill: "#334155", fontSize: 9, fontWeight: 700 },
+          labelBgStyle: { fill: "#ffffff", fillOpacity: 0.94, stroke: "#cbd5e1", strokeWidth: 1 },
+          labelBgPadding: [5, 2],
+          labelBgBorderRadius: 5,
+          style: { stroke: "#475569", strokeWidth: connected ? 1.8 : 1.3, strokeDasharray: "6 4", opacity: connected ? 1 : 0.16 },
+        };
+      });
+      return validateGraph(nodes, edges);
+    }
+
+    if (viewMode === "requestFlow" && activeWorkflow) {
+      const steps = activeWorkflow.steps || [];
+      const horizontal = steps.length <= 5;
+      const rawNodes = steps.map((step, idx) => {
+        const sysNode = base.nodes.find((n) => n.id === step.nodeId) || {};
+        return {
+          id: `${step.nodeId}-${idx}`,
+          ...sysNode,
+          label: `${idx + 1}. ${step.label}`,
+          nodeType: sysNode.type || "service",
+          role: step.action || sysNode.role || "Step",
+          files: step.files?.length ? step.files : sysNode.files || [],
+        };
+      });
+      const rawEdges = steps.slice(0, -1).map((step, idx) => ({
+        id: `wf-edge-${idx}`,
+        source: `${step.nodeId}-${idx}`,
+        target: `${steps[idx + 1].nodeId}-${idx + 1}`,
+        type: "smoothstep",
+        animated: true,
+        label: step.action || "next",
+        markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color: "#2563eb" },
+        labelStyle: { fill: "#1d4ed8", fontSize: 10, fontWeight: 700 },
+        labelBgStyle: { fill: "#eff6ff", fillOpacity: 0.95, stroke: "#93c5fd", strokeWidth: 1 },
+        labelBgPadding: [6, 3],
+        labelBgBorderRadius: 6,
+        style: { stroke: "#2563eb", strokeWidth: 2.1 },
+      }));
+      const nodes = graphLayout(rawNodes, rawEdges, { direction: horizontal ? "LR" : "TB" }).map((node) => ({
+        id: node.id,
+        type: "flow",
+        position: node.position,
+        data: {
+          ...node,
+          sub: node.role,
+          emphasis: selected?.id === node.id,
+          direction: node.direction,
+          tooltip: "Inferred workflow from verified repository components",
+        },
+      }));
+      const edges = rawEdges;
+      return validateGraph(nodes, edges);
+    }
+
+    if (viewMode === "requestFlow") return { graphNodes: [], graphEdges: [] };
+
     const rawNodes = [...base.nodes];
     const seenEdges = new Set();
-    const rawEdges = [...base.edges].filter((e) => {
+    const aiFlowEdges =
+      viewMode === "dataFlow" && aiInsights?.dataFlows?.length
+        ? aiInsights.dataFlows.map((df, i) => ({
+            id: `ai-df-${i}`,
+            source: df.from,
+            target: df.to,
+            relationship: df.condition ? `${df.label} (${df.condition})` : df.label,
+            flowType: "runtime",
+            confidence: "inferred",
+          }))
+        : [];
+    // Data Flow is intentionally not a second dependency graph: only flow
+    // records with validated endpoints belong here.
+    const combinedRaw = viewMode === "dataFlow" ? aiFlowEdges : base.edges;
+    const rawEdges = [...combinedRaw].filter((e) => {
       const runtime = isRuntimeFlowEdge(e);
       if (runtime && !showRuntime) return false;
       if (!runtime && !showDependencies) return false;
@@ -603,15 +1024,19 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
       seenEdges.add(key);
       return true;
     });
-    const positioned = layerLayout(rawNodes, rawEdges);
+    const positioned = graphLayout(rawNodes, rawEdges, {
+      direction: viewMode === "dataFlow" ? "LR" : "TB",
+      semanticLayers: viewMode === "system",
+    });
     const nodes = positioned.map((n) => ({
       id: n.id, type: "flow", position: n.position,
       data: {
         ...n,
         label: n.label,
         nodeType: n.type,
-        sub: n.role,
+        sub: aiInsights?.componentDescriptions?.[n.id] || n.role,
         emphasis: selected?.id === n.id || highlightedNodeIds.has(n.id),
+        direction: n.direction,
         tooltip: n.confidence === "medium" ? "Inferred" : "Detected",
       },
     }));
@@ -621,6 +1046,7 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
       const strokeColor = runtime ? "#2563eb" : "#475569";
       const countSuffix = !runtime && e.importCount > 1 ? ` (${e.importCount})` : "";
       const label = `${e.relationship || "imports"}${countSuffix}`;
+      const showLabel = viewMode === "dataFlow" ? rawEdges.length <= 7 || connected : Boolean(selected && connected);
       return {
         id: e.id,
         source: e.source,
@@ -628,7 +1054,7 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
         type: "smoothstep",
         pathOptions: { borderRadius: 12, offset: 18 },
         animated: runtime,
-        label,
+        label: showLabel ? label : "",
         markerEnd: {
           type: MarkerType.ArrowClosed,
           width: 18,
@@ -656,8 +1082,17 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
         },
       };
     });
-    return { graphNodes: nodes, graphEdges: edges };
-  }, [base, selected, showDependencies, showRuntime, highlightedNodeIds]);
+    return validateGraph(nodes, edges);
+  }, [viewMode, depBase, depKindFilter, dependencyScope, expandedFolders, fileSearch, activeWorkflow, base, aiInsights, selected, showDependencies, showRuntime, highlightedNodeIds]);
+
+  const emptyMessage = viewMode === "requestFlow" && !activeWorkflow
+    ? "No verified request workflow is available yet. Re-analyze after a workflow has been detected."
+    : viewMode === "dataFlow" && !graphNodes.length
+      ? "No data-flow evidence is available for this repository selection."
+      : viewMode === "dependency"
+        ? depBase.emptyState
+        : base.emptyState;
+  const mermaidCode = useMemo(() => toMermaidDiagram(graphNodes, graphEdges), [graphNodes, graphEdges]);
 
   const detail = useMemo(() => (selected ? systemNodeDetail(selected, architecture, base.edges) : null), [selected, architecture, base.edges]);
 
@@ -701,6 +1136,7 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
     setShowDependencies(true);
     setShowRuntime(true);
     setFileSearch("");
+    setDependencyScope("all");
     setAiOpen(false);
     instance?.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 });
   };
@@ -725,7 +1161,7 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
     <section className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-4 sm:p-5">
         <div>
-          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">System View</p>
+          <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">{viewMode === "system" ? "System Overview" : viewMode === "dependency" ? "Dependency View" : viewMode === "dataFlow" ? "Data Flow" : "Request Flow"}</p>
           <p className="mt-1 text-sm text-slate-500">Layered repository architecture with verified dependencies and runtime flows.</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -743,17 +1179,96 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
           >
             Runtime
           </button>
-          <SmallButton label="Explain" onClick={() => explainWithAI()} icon={Sparkles} />
+          <SmallButton label="Explain" onClick={() => { setMermaidOpen(false); explainWithAI(); }} icon={Sparkles} />
+          <SmallButton label="Mermaid" onClick={() => { setAiOpen(false); setMermaidOpen((v) => !v); }} icon={FileCode2} />
           <SmallButton label="Reset" onClick={resetView} icon={RotateCcw} />
           <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2, duration: 250, minZoom: 0.15, maxZoom: 1.1 })} icon={Maximize2} />
-          <SmallButton label="PDF" onClick={() => exportGraphPdf(`${repo}-system.pdf`, graphNodes, graphEdges, `${repo} — System Architecture`)} icon={Download} />
+          <SmallButton label="PDF" onClick={() => {
+            exportArchitectureVectorPdf(`${repo}-${viewMode}.pdf`, graphNodes, graphEdges, `${repo} - Architecture`, { viewMode, depBase })
+              .catch((reason) => window.alert(reason?.message || "Unable to export this architecture diagram."));
+          }} icon={Download} />
         </div>
+      </div>
+      {/* Four Architecture Views Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2.5 sm:px-5">
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Architecture views">
+          {[
+            { id: "system", label: "System Overview" },
+            { id: "dependency", label: "Dependency View" },
+            { id: "dataFlow", label: "Data Flow" },
+            { id: "requestFlow", label: "Request Flow" },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={viewMode === tab.id}
+              onClick={() => { setViewMode(tab.id); setSelected(null); setDependencyScope("all"); }}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                viewMode === tab.id
+                  ? "bg-[#08152F] text-white shadow-xs"
+                  : "text-slate-600 hover:bg-white hover:text-[#2563EB]"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {viewMode === "dependency" && (
+          <div className="flex flex-wrap gap-2">
+            <select
+              aria-label="Filter dependency type"
+              value={depKindFilter}
+              onChange={(e) => setDepKindFilter(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500"
+            >
+              <option value="all">All types</option>
+              <option value="import">ES import</option>
+              <option value="require">CommonJS require</option>
+              <option value="dynamic">Dynamic import</option>
+            </select>
+            <select
+              aria-label="Filter dependency direction"
+              value={dependencyScope}
+              onChange={(e) => setDependencyScope(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500"
+            >
+              <option value="all">All relationships</option>
+              <option value="outgoing">Outgoing only</option>
+              <option value="incoming">Incoming only</option>
+            </select>
+          </div>
+        )}
+        {viewMode === "requestFlow" && workflows.length > 0 && (
+          <select
+            aria-label="Select request workflow"
+            value={activeWorkflow?.id || ""}
+            onChange={(e) => setSelectedWorkflowId(e.target.value)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 outline-none focus:border-blue-500"
+          >
+            {workflows.map((wf) => (
+              <option key={wf.id} value={wf.id}>{wf.name}</option>
+            ))}
+          </select>
+        )}
       </div>
       <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_340px]">
         <ArchitectureGraph
           graphNodes={graphNodes} graphEdges={graphEdges}
-          onNodeClick={(node) => { setSelected(node.data); setAiOpen(false); }} onInstance={setInstance}
-          emptyMessage={base.emptyState} ariaLabel="System architecture graph" height="h-[420px] sm:h-[540px]"
+          onNodeClick={(node) => {
+            if (node.data?.isFolderNode && node.data?.folder) {
+              setExpandedFolders((prev) => {
+                const next = new Set(prev);
+                if (next.has(node.data.folder)) next.delete(node.data.folder);
+                else next.add(node.data.folder);
+                return next;
+              });
+            }
+            setSelected(node.data);
+            setAiOpen(false);
+            setMermaidOpen(false);
+          }} onInstance={setInstance}
+          emptyMessage={emptyMessage} ariaLabel="System architecture graph" height="h-[420px] sm:h-[540px]"
           legend={legend}
         />
         <aside className="border-t border-slate-200 p-5 lg:border-l lg:border-t-0">
@@ -799,8 +1314,40 @@ function SystemView({ architecture, owner, repo, branch, onOpenInCode }) {
             </div>
           )}
 
-          {aiOpen ? (
-            <div className="space-y-3">
+          {mermaidOpen ? (
+            <div key="mermaid-export" className="arch-panel-in space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Mermaid Export</p>
+                <button type="button" onClick={() => setMermaidOpen(false)} aria-label="Close Mermaid export" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+                  <X size={15} />
+                </button>
+              </div>
+              <pre className="max-h-[280px] overflow-auto rounded-xl border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] leading-5 text-slate-100">
+                {mermaidCode}
+              </pre>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(mermaidCode).catch(() => {});
+                    setMermaidCopied(true);
+                    window.setTimeout(() => setMermaidCopied(false), 1800);
+                  }}
+                  className="flex-1 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-semibold text-white transition hover:bg-blue-700"
+                >
+                  {mermaidCopied ? "Copied!" : "Copy Mermaid"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => download(`${repo}-${viewMode}.mmd`, mermaidCode, "text/plain;charset=utf-8")}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  Download .mmd
+                </button>
+              </div>
+            </div>
+          ) : aiOpen ? (
+            <div key="ai-guide" className="arch-panel-in space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">AI Architecture Guide</p>
                 <button type="button" onClick={() => setAiOpen(false)} aria-label="Close AI explanation" className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
@@ -883,7 +1430,7 @@ function SystemDetail({ detail, onClose, onExplain, onOpenInCode }) {
   const visibleFiles = expanded ? detail.files : detail.files.slice(0, 5);
 
   return (
-    <div>
+    <div key={detail.label} className="arch-panel-in">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-xs font-bold uppercase tracking-[.16em] text-blue-700">Component</p>
@@ -1119,7 +1666,7 @@ function DependencyView({ architecture, repo, seed, onOpenInCode, onBackToSystem
               <SmallButton label="Fit" onClick={() => instance?.fitView({ padding: 0.2 })} icon={Maximize2} />
               <SmallButton label="+" onClick={() => instance?.zoomIn()} icon={Plus} />
               <SmallButton label="−" onClick={() => instance?.zoomOut()} icon={Minus} />
-              <SmallButton label="PDF" onClick={() => exportGraphPdf(`${repo}-dependencies.pdf`, graphNodes, graphEdges, `${repo} — Dependency Graph`)} icon={Download} />
+              <SmallButton label="PDF" onClick={() => exportArchitectureVectorPdf(`${repo}-dependencies.pdf`, graphNodes, graphEdges, `${repo} - Dependency Graph`, { viewMode: "dependency", depBase: { nodes: files, edges: edgeList } })} icon={Download} />
               <SmallButton label="JSON" onClick={() => download(`${repo}-dependencies.json`, JSON.stringify(dv, null, 2), "application/json")} icon={Download} />
             </span>
           </div>
