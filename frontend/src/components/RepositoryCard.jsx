@@ -19,10 +19,13 @@ function formatDate(value) {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return "Date unavailable";
 
+  // Format in UTC so the displayed date is the GitHub timestamp's calendar
+  // date everywhere, never shifted a day by the viewer's timezone.
   return new Intl.DateTimeFormat(undefined, {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: "UTC",
   }).format(parsed);
 }
 
@@ -68,11 +71,18 @@ export default function RepositoryCard({ repository }) {
       ? `https://github.com/${owner}/${name}`
       : null);
 
-  const isPrivate = Boolean(repository?.private ?? repository?.isPrivate);
+  const isPrivate = repository?.visibility
+    ? repository.visibility === "private"
+    : Boolean(repository?.private ?? repository?.isPrivate);
   const stars = repository?.stars ?? repository?.stargazers_count ?? 0;
   const forks = repository?.forks ?? repository?.forks_count ?? 0;
-  const watchers = repository?.watchers ?? repository?.watchers_count ?? 0;
-  const updatedAt = repository?.updatedAt || repository?.updated_at;
+  // Only subscribers_count is a real watcher count. watchers_count mirrors
+  // stars, so it is never substituted when subscribers data is absent.
+  const watchers = repository?.watchers ?? repository?.subscribers_count ?? null;
+  // pushed_at is the last code push; updated_at also moves on metadata
+  // activity (stars, comments) and must not be shown as the update date.
+  const pushedAt = repository?.pushedAt || repository?.pushed_at;
+  const hasPushDate = Boolean(pushedAt) && !Number.isNaN(new Date(pushedAt).getTime());
   const branch = repository?.defaultBranch || repository?.default_branch;
   const size = formatSize(repository?.sizeKb ?? repository?.size);
   const issues = repository?.openIssues ?? repository?.open_issues_count;
@@ -140,23 +150,25 @@ export default function RepositoryCard({ repository }) {
 
         {/* Stats */}
         <div className="mt-5 grid grid-cols-3 divide-x divide-[#dbe9f8] rounded-lg border border-[#dbe9f8] bg-[#F5FAFF]/70">
-          <Stat icon={Star} label="Stars" value={stars} />
-          <Stat icon={GitFork} label="Forks" value={forks} />
-          <Stat icon={Eye} label="Watchers" value={watchers} />
+          <Stat icon={Star} label={Number(stars) === 1 ? "Star" : "Stars"} value={stars} />
+          <Stat icon={GitFork} label={Number(forks) === 1 ? "Fork" : "Forks"} value={forks} />
+          {watchers !== null && (
+            <Stat icon={Eye} label={Number(watchers) === 1 ? "Watcher" : "Watchers"} value={watchers} />
+          )}
         </div>
 
         {/* Metadata */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#dbe9f8] pt-3.5 text-xs text-slate-500">
           <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wide text-slate-500">
             <CalendarDays size={12} className="text-[#2563EB]" aria-hidden="true" />
-            Updated {formatDate(updatedAt)}
+            {hasPushDate ? `Updated ${formatDate(pushedAt)}` : "No commits yet"}
           </span>
 
           <div className="flex items-center gap-3 font-mono text-[10px] text-slate-400">
             {issues !== undefined && (
               <span className="inline-flex items-center gap-1">
                 <CircleDot size={11} aria-hidden="true" />
-                {Number(issues).toLocaleString()} issues
+                {Number(issues) === 1 ? "1 issue" : `${Number(issues).toLocaleString()} issues`}
               </span>
             )}
             {size && <span>{size}</span>}

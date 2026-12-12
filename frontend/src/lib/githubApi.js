@@ -18,6 +18,7 @@ const inFlight = new Map();
 
 function cacheDuration(pathname) {
   if (/^\/api\/users\/[^/?]+(?:\?|$)/.test(pathname)) return 30_000;
+  if (/\/sync(?:\?|$)/.test(pathname)) return 5_000;
   if (/\/branches(?:\?|$)/.test(pathname)) return 30 * 60_000;
   if (/\/contents|\/architecture/.test(pathname)) return 60 * 60_000;
   if (/\/preview/.test(pathname)) return 15 * 60_000;
@@ -113,7 +114,57 @@ export function mapProfileToCard(profile) {
 export async function fetchProfile(username, options) { const cleanUsername = String(username || "").trim(); if (!cleanUsername) throw new Error("Username is required"); return requestApi(`/api/users/${encodeURIComponent(cleanUsername)}`, options); }
 export async function fetchProfileCard(username, options) { return mapProfileToCard(await fetchProfile(username, options)); }
 export async function fetchRepositories(username, options) { const payload = await requestApi(`/api/users/${encodeURIComponent(String(username || "").trim())}/repos`, options); return Array.isArray(payload?.repositories) ? payload.repositories : []; }
-export async function fetchRepository(owner, repo, options) { const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, options); return { ...payload.repository, cacheStale: Boolean(payload?.cache?.stale), syncStatus: payload?.cache?.status || "updated", snapshotStatus: payload?.snapshot?.status || "queued" }; }
+export async function fetchRepository(owner, repo, options) {
+  const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, options);
+  const sync = payload?.sync || null;
+  return {
+    ...payload.repository,
+    cacheStale: Boolean(payload?.cache?.stale),
+    syncStatus: payload?.cache?.status || sync?.syncStatus || "updated",
+    snapshotStatus: payload?.snapshot?.status || "queued",
+    sync,
+    lastSyncedAt: sync?.lastSyncedAt || payload?.cache?.lastSyncedAt || null,
+    lastCheckedAt: sync?.lastCheckedAt || payload?.cache?.lastCheckedAt || null,
+    latestCommitSHA: sync?.latestCommitSHA || payload?.cache?.latestCommitSHA || "",
+    activeCommitSHA: sync?.activeCommitSHA || payload?.snapshot?.commitSha || "",
+    nextSyncAt: sync?.nextSyncAt || payload?.cache?.nextSyncAt || null,
+    isStale: Boolean(sync?.isStale ?? payload?.cache?.isStale),
+    lastError: sync?.lastError || "",
+    errorCode: sync?.errorCode || payload?.cache?.errorCode || "",
+    errorMessage: sync?.errorMessage || payload?.cache?.errorMessage || sync?.lastError || "",
+    overallStatus: sync?.overallStatus || "",
+    resources: sync?.resources || null,
+  };
+}
+
+export function fetchRepositorySyncStatus(owner, repo, branch = "") {
+  return requestApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/sync${queryString({ branch })}`,
+    { force: true },
+  );
+}
+
+export async function requestRepositorySync(owner, repo, branch = "") {
+  const prefix = `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  clearGitHubClientCache(prefix);
+  const response = await fetch(`${API_BASE_URL}${prefix}/sync${queryString({ branch })}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    // force=true: a manual refresh revalidates repository metadata (stars,
+    // forks, pushed_at, ...) instead of serving the 12h cache entry as-is.
+    body: JSON.stringify({ branch, force: true }),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(payload?.message || "Unable to start repository refresh");
+    error.errorCode = payload?.errorCode || "";
+    error.errorMessage = payload?.errorMessage || payload?.message || "";
+    error.status = response.status;
+    throw error;
+  }
+  cachePayload(`${prefix}/sync`, payload, 5_000);
+  return payload;
+}
 export async function fetchBranches(owner, repo, options) { const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`, options); return Array.isArray(payload?.branches) ? payload.branches : []; }
 export function fetchRepositoryActivity(owner, repo, { branch = "", contributor = "", since = "", until = "", page = 1 } = {}, options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/activity${queryString({ branch, contributor, since, until, page })}`, options); }
 export function fetchRepositoryContents(owner, repo, path = "", branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${queryString({ path, branch })}`, options); }

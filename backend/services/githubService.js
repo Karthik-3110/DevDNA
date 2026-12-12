@@ -5,7 +5,9 @@ const { mongoWriteLog } = require("../utils/mongoWriteLogger");
 
 const GITHUB_API_URL = "https://api.github.com";
 const REQUEST_TIMEOUT_MS = 15_000;
-const MAX_CONCURRENT_REQUESTS = 3;
+// Bounded GitHub concurrency. Measured snapshot downloads were throttled by
+// this cap (3) far below the snapshot fetcher's nominal batch size.
+const MAX_CONCURRENT_REQUESTS = 5;
 const MEMORY_CACHE_LIMIT = 400;
 const PLACEHOLDER_TOKENS = new Set(["your_github_token", "token", "tokens", "github_token"]);
 const inFlight = new Map();
@@ -64,7 +66,38 @@ function ttlFor(resource) {
 function canonical(pathname, searchParams) { return `${pathname}?${Object.entries(searchParams).filter(([, value]) => value !== undefined && value !== null && value !== "").sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`).join("&")}`; }
 function cacheScope(pathname, searchParams, resource) {
   const match = pathname.match(/^\/repos\/([^/]+)\/([^/]+)(?:\/(.*))?$/); const user = pathname.match(/^\/users\/([^/]+)/); const tail = match?.[3] || "";
-  return { resourceType: resource, owner: decodeURIComponent(match?.[1] || user?.[1] || ""), repository: decodeURIComponent(match?.[2] || ""), branch: String(searchParams.ref || ""), path: resource === "contents" ? tail.replace(/^contents\/?/, "") : "", sha: resource === "file-content" ? tail.split("/").pop() || "" : "" };
+  // Commit-history calls identify the branch with `sha`, not `ref`; include it
+  // so branch-scoped invalidation and activity tracking stay branch-accurate.
+  return { resourceType: resource, owner: decodeURIComponent(match?.[1] || user?.[1] || ""), repository: decodeURIComponent(match?.[2] || ""), branch: String(searchParams.ref || searchParams.sha || ""), path: resource === "contents" ? tail.replace(/^contents\/?/, "") : "", sha: resource === "file-content" ? tail.split("/").pop() || "" : "" };
+}
+
+// Maps internal cache resources to the tracked per-resource sync records.
+// Everything else (contents, trees, blobs, profiles) is intentionally untracked.
+const TRACKED_RESOURCE_NAMES = { repository: "metadata", branches: "branches", commits: "activity", commit: "activity" };
+function resourceSyncTarget(resource, scope) {
+  const name = TRACKED_RESOURCE_NAMES[resource];
+  if (!name || !scope?.owner || !scope?.repository) return null;
+  return {
+    owner: scope.owner,
+    repository: scope.repository,
+    resource: name,
+    branch: name === "activity" ? String(scope.branch || "") : "",
+  };
+}
+// Best-effort by contract: freshness bookkeeping must never break a GitHub
+// request. Success/failure are awaited by callers that need ordering.
+async function recordResourceSync(kind, resource, scope, error) {
+  try {
+    const target = resourceSyncTarget(resource, scope);
+    if (!target || !isDatabaseConnected()) return;
+    const service = require("./resourceSyncStateService");
+    if (kind === "success") await service.recordResourceSuccess(target.owner, target.repository, target.resource, target.branch);
+    else if (kind === "failure") await service.recordResourceFailure(target.owner, target.repository, target.resource, target.branch, error);
+    else if (kind === "attempt") await service.recordResourceAttempt(target.owner, target.repository, target.resource, target.branch);
+    else if (kind === "validated") await service.recordResourceValidated(target.owner, target.repository, target.resource, target.branch);
+  } catch {
+    // Ignore: cache behavior is unchanged when tracking is unavailable.
+  }
 }
 function remember(key, value) { memoryCache.set(key, value); if (memoryCache.size > MEMORY_CACHE_LIMIT) memoryCache.delete(memoryCache.keys().next().value); }
 function markStale(payload) { if (payload && typeof payload === "object") stalePayloads.add(payload); return payload; }
@@ -123,6 +156,9 @@ async function writeCache(key, scope, payload, headers, resource, previous = nul
     }
     mongoWriteLog("githubcaches", notModified ? "revalidated-304" : "saved", { resource, owner: scope.owner, repository: scope.repository });
   }
+  // A 200 or 304 through the cache is a successful synchronization of that
+  // resource (304 proves the cached payload is still current).
+  await recordResourceSync("success", resource, scope);
   return item;
 }
 function rateFrom(headers) {
@@ -132,7 +168,45 @@ function rateFrom(headers) {
 function createGitHubError(status, response, payload) {
   const rate = response ? rateFrom(response.headers) : {}; const error = new Error("GitHub request failed");
   error.status = status; error.isGitHubError = true; error.githubMessage = payload?.message || ""; error.rateLimitReset = rate.reset || response?.headers?.get("x-ratelimit-reset") || ""; error.retryAfter = rate.retryAfter || 0; error.rateLimitResource = rate.resource || "core";
-  error.rateLimited = status === 429 || (status === 403 && (rate.remaining === 0 || /rate limit/i.test(error.githubMessage))); error.secondaryRateLimit = error.rateLimited && rate.remaining !== 0; return error;
+  error.rateLimited = status === 429 || (status === 403 && (rate.remaining === 0 || /rate limit/i.test(error.githubMessage))); error.secondaryRateLimit = error.rateLimited && rate.remaining !== 0;
+  // The error message shown to users (and stored as sync lastError) must say
+  // what actually failed. The raw upstream message stays in githubMessage for
+  // server logs only and is never returned to clients.
+  error.message = classifySyncError(error).message;
+  return error;
+}
+
+// Single source of truth for turning a failure into a synchronization status.
+// Messages are static, user-friendly strings: they never contain tokens,
+// upstream payloads, or internal error text.
+function classifySyncError(error) {
+  if (!error) {
+    return { status: "internal_error", code: "internal_error", message: "Repository update failed due to an internal error", permanent: false };
+  }
+  if (error.status === 401) {
+    return { status: "unauthorized", code: "authentication_failed", message: "GitHub authentication failed", permanent: true };
+  }
+  if (error.rateLimited || error.status === 429) {
+    return { status: "rate_limited", code: "rate_limited", message: "GitHub rate limit reached", permanent: false };
+  }
+  if (error.status === 403) {
+    return { status: "unauthorized", code: "access_denied", message: "Access to this repository was denied", permanent: true };
+  }
+  if (error.status === 404) {
+    return { status: "not_found", code: "not_found", message: "Repository not found on GitHub", permanent: true };
+  }
+  if (error.networkError) {
+    return error.timedOut
+      ? { status: "network_error", code: "timeout", message: "GitHub request timed out", permanent: false }
+      : { status: "network_error", code: "network_error", message: "Network connection to GitHub failed", permanent: false };
+  }
+  if (error.status >= 500 && error.status <= 599) {
+    return { status: "temporarily_unavailable", code: "temporarily_unavailable", message: "GitHub is temporarily unavailable", permanent: false };
+  }
+  if (error.isGitHubError) {
+    return { status: "failed", code: "github_error", message: "GitHub could not complete this request", permanent: false };
+  }
+  return { status: "internal_error", code: "internal_error", message: "Repository update failed due to an internal error", permanent: false };
 }
 function blockedError(resource, until) { const error = createGitHubError(429, null, { message: "GitHub API temporarily rate limited." }); error.rateLimited = true; error.rateLimitResource = resource; error.rateLimitReset = Math.ceil(until / 1000); return error; }
 function blockFrom(error) { if (!error.rateLimited) return; diagnostics.rateLimitHits += 1; const retryDelay = error.retryAfter ? error.retryAfter * 1000 : error.secondaryRateLimit ? 60_000 : 0; const resetDelay = error.rateLimitReset ? Math.max(0, Number(error.rateLimitReset) * 1000 - Date.now()) : 0; blockedUntil.set(error.rateLimitResource || "core", Date.now() + Math.max(retryDelay, resetDelay, 60_000)); }
@@ -161,7 +235,11 @@ async function fetchWithPolicy(url, headers, options) {
       return response;
     } catch (cause) {
       clearTimeout(timer); if (attempt++ < 1) { diagnostics.retries += 1; await new Promise((resolve) => setTimeout(resolve, 250 * (2 ** attempt))); continue; }
-      const error = createGitHubError(503); error.message = cause?.name === "AbortError" ? "GitHub request timed out" : "Could not reach GitHub"; error.cause = cause; throw error;
+      const error = createGitHubError(503);
+      error.networkError = true;
+      error.timedOut = cause?.name === "AbortError";
+      error.message = classifySyncError(error).message;
+      error.cause = cause; throw error;
     }
   }
 }
@@ -170,8 +248,15 @@ function buildUrl(pathname, searchParams) { const url = new URL(`${GITHUB_API_UR
 async function githubRequest(pathname, searchParams = {}, options = {}) {
   const resource = options.resourceType || resourceFor(pathname); const key = canonical(pathname, searchParams); const cached = options.noCache ? null : await readCache(key);
   const forceRevalidate = Boolean(options.revalidate || options.force);
-  if (cached && !forceRevalidate && new Date(cached.freshUntil).getTime() > Date.now()) { diagnostics.cacheHits += 1; return cached.payload; }
-  if (cached && new Date(cached.staleUntil).getTime() > Date.now() && !forceRevalidate) {
+  if (cached && !forceRevalidate && new Date(cached.freshUntil).getTime() > Date.now()) {
+    diagnostics.cacheHits += 1;
+    void recordResourceSync("validated", resource, cacheScope(pathname, searchParams, resource));
+    return cached.payload;
+  }
+  // A repository page must never wait for GitHub when any valid cached copy
+  // exists. `allowExpiredCache` extends stale-while-revalidate beyond the
+  // normal stale window and refreshes in the background instead.
+  if (cached && (new Date(cached.staleUntil).getTime() > Date.now() || options.allowExpiredCache) && !forceRevalidate) {
     diagnostics.cacheHits += 1; diagnostics.staleServed += 1;
     if (isDatabaseConnected()) GitHubCache.updateOne({ key }, { $set: { syncStatus: "syncing" } }).catch(() => null);
     githubRequest(pathname, searchParams, { ...options, revalidate: true, priority: "background" }).catch(async (error) => {
@@ -182,6 +267,7 @@ async function githubRequest(pathname, searchParams = {}, options = {}) {
   const flightKey = forceRevalidate ? `revalidate:${key}` : key;
   if (inFlight.has(flightKey)) { diagnostics.deduplicated += 1; return inFlight.get(flightKey); }
   diagnostics.cacheMisses += 1;
+  void recordResourceSync("attempt", resource, cacheScope(pathname, searchParams, resource));
   const request = enqueue(async () => {
     const url = buildUrl(pathname, searchParams); const headers = getGitHubHeaders(options.includeTopics); if (cached?.etag) headers["If-None-Match"] = cached.etag; if (cached?.lastModified) headers["If-Modified-Since"] = cached.lastModified;
     try {
@@ -193,6 +279,9 @@ async function githubRequest(pathname, searchParams = {}, options = {}) {
       if (!response.ok) { const payload = await response.json().catch(() => null); if (response.status === 401 && getGitHubToken()) rejectedToken = getGitHubToken(); const error = createGitHubError(response.status, response, payload); blockFrom(error); throw error; }
       const payload = await response.json(); await writeCache(key, cacheScope(pathname, searchParams, resource), payload, response.headers, resource, cached, false); return payload;
     } catch (error) {
+      // A failed fetch is a failed refresh of that resource even when stale
+      // cached data is served below; record it before deciding to fall back.
+      await recordResourceSync("failure", resource, cacheScope(pathname, searchParams, resource), error);
       if (cached && isDatabaseConnected()) {
         await GitHubCache.updateOne({ key }, { $set: { syncStatus: "failed", lastError: String(error.message || "GitHub refresh failed").slice(0, 300) } }).catch(() => null);
       }
@@ -225,9 +314,11 @@ async function cacheDerived(key, payload, scope = {}) {
 function encodePath(path) { return String(path || "").split("/").filter(Boolean).map((part) => encodeURIComponent(part)).join("/"); }
 function getGitHubErrorPayload(error, resourceName = "resource") {
   if (error.status === 404) return { status: 404, message: `${resourceName} not found` };
+  if (error.rateLimited || error.status === 429) return { status: 429, message: "GitHub rate limit reached. Please try again after the reset time.", retryAt: error.rateLimitReset ? new Date(Number(error.rateLimitReset) * 1000).toISOString() : "", rateLimited: true, secondary: Boolean(error.secondaryRateLimit) };
   if (error.status === 401) return { status: 502, message: "GitHub authentication failed. Check GITHUB_TOKEN on the server." };
-  if (error.rateLimited || error.status === 403 || error.status === 429) return { status: 429, message: "GitHub API temporarily rate limited.", retryAt: error.rateLimitReset ? new Date(Number(error.rateLimitReset) * 1000).toISOString() : "", rateLimited: true, secondary: Boolean(error.secondaryRateLimit) };
-  if (error.status === 503) return { status: 503, message: "Could not reach GitHub. Check your internet connection and try again." };
+  if (error.status === 403) return { status: 403, message: "Access to this repository was denied." };
+  if (error.networkError) return { status: 503, message: error.timedOut ? "GitHub request timed out. Please try again." : "Network connection to GitHub failed. Please try again." };
+  if (error.status >= 500 && error.status <= 599) return { status: 503, message: "GitHub is temporarily unavailable. Please try again shortly." };
   return { status: 502, message: "GitHub could not load this resource right now." };
 }
 async function verifyGitHubToken() { if (!getGitHubToken()) return { configured: false, valid: false }; try { const rate = await githubRequest("/rate_limit", {}, { noCache: true, priority: "background" }); return { configured: true, valid: true, rate: rate.resources?.core || null }; } catch (error) { return { configured: true, valid: false, status: error.status || 0 }; } }
@@ -253,6 +344,17 @@ async function invalidateCacheByScope({ owner = "", repository = "", branch = ""
   return result.deletedCount || 0;
 }
 
+// Read-only access to an already cached GitHub payload. Used for access
+// decisions that must never trigger an upstream request.
+async function getCachedGitHubPayload(pathname, searchParams = {}) {
+  try {
+    const cached = await readCache(canonical(pathname, searchParams));
+    return cached?.payload || null;
+  } catch {
+    return null;
+  }
+}
+
 async function getCacheEntryMeta(pathname, searchParams = {}) {
   const key = canonical(pathname, searchParams);
   const entry = await readCache(key);
@@ -271,4 +373,4 @@ async function getCacheEntryMeta(pathname, searchParams = {}) {
   };
 }
 
-module.exports = { githubRequest, githubStreamRequest, encodePath, getGitHubErrorPayload, getGitHubDiagnostics, verifyGitHubToken, getCachedDerived, cacheDerived, isStaleGitHubData, requirePersistentCache, invalidateCacheByScope, getCacheEntryMeta };
+module.exports = { githubRequest, githubStreamRequest, encodePath, getGitHubErrorPayload, getGitHubDiagnostics, verifyGitHubToken, getCachedDerived, cacheDerived, isStaleGitHubData, requirePersistentCache, invalidateCacheByScope, getCacheEntryMeta, getCachedGitHubPayload, classifySyncError };

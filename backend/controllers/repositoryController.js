@@ -11,7 +11,24 @@ const {
 const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
 const { scheduleProfileRefresh } = require("./userController");
-const { queueSnapshot, getSnapshotStatus } = require("../services/repositorySnapshotService");
+const {
+  queueSnapshot,
+  getSnapshotStatus,
+} = require("../services/repositorySnapshotService");
+const {
+  scheduleRepositorySync,
+  getRepositorySyncMetadata,
+  maybeCheckFreshness,
+} = require("../services/githubSyncService");
+const {
+  touchBranch,
+  getDefaultBranchState,
+} = require("../services/repositorySyncStateService");
+const {
+  getResourceRecord,
+  buildResourceStatus,
+} = require("../services/resourceSyncStateService");
+const { ACTIVITY_FRESH_MS, BRANCHES_FRESH_MS } = require("../config/sync");
 const { Readable } = require("stream");
 const { GoogleGenAI } = require("@google/genai");
 const { scanRepository } = require("../utils/architecture/repositoryScanner");
@@ -120,8 +137,15 @@ function serializeRepository(repository) {
     language: repository.language || "",
     stars: Number(repository.stargazers_count || 0),
     forks: Number(repository.forks_count || 0),
-    watchers: Number(repository.subscribers_count || repository.watchers_count || 0),
+    // GitHub's `watchers_count` mirrors the star count on repository objects;
+    // only `subscribers_count` is the real watcher/subscriber count. The
+    // repository-list endpoint omits subscribers_count entirely, so it stays
+    // null there instead of inventing a value from the star count.
+    watchers: repository.subscribers_count ?? null,
     size: Number(repository.size || 0),
+    // pushed_at is the last code push; updated_at changes on any metadata
+    // activity (stars, forks, comments). "Updated" UI dates use pushed_at.
+    pushedAt: repository.pushed_at || "",
     updatedAt: repository.updated_at || "",
     createdAt: repository.created_at || "",
     openIssues: Number(repository.open_issues_count || 0),
@@ -152,9 +176,42 @@ function isBinaryFile(file, decodedContent) {
   return decodedContent.includes("\u0000");
 }
 
+// This deployment has no end-user GitHub authentication. Private repositories
+// must therefore never be served from the shared server cache. Repository
+// metadata is cached for 12 hours, so this guard normally costs no request.
+async function requirePublicRepository(owner, repo) {
+  const repository = await githubRequest(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    {},
+    { priority: "interactive", allowExpiredCache: true },
+  );
+  if (repository?.private) {
+    const error = new Error("Private repositories are not supported by this deployment.");
+    error.status = 403;
+    throw error;
+  }
+  return repository;
+}
+
+function serializeSnapshot(snapshot) {
+  if (!snapshot) return { status: "missing" };
+  return {
+    status: snapshot.status,
+    branch: snapshot.branch,
+    commitSha: snapshot.commitSha || "",
+    baseCommitSha: snapshot.baseCommitSha || "",
+    fileCount: Number(snapshot.fileCount || 0),
+    totalBytes: Number(snapshot.totalBytes || 0),
+    truncated: Boolean(snapshot.truncated),
+    changeSummary: snapshot.changeSummary || null,
+    syncedAt: snapshot.syncedAt || null,
+    error: snapshot.error || "",
+  };
+}
+
 function sendRepositoryError(response, error, resourceName) {
   console.error(`Failed to load GitHub ${resourceName}:`, error.githubMessage || error.message);
-  if (error.status === 400 || error.status === 413 || error.status === 503) {
+  if (error.status === 400 || error.status === 403 || error.status === 413 || error.status === 503) {
     return response.status(error.status).json({ message: error.message });
   }
   if (error.isGitHubError) {
@@ -294,20 +351,113 @@ async function getRepository(request, response) {
   try {
     requirePersistentCache();
     const { owner, repo } = getRepositoryParams(request);
-    const repository = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {}, { includeTopics: true });
-    // Opening a repository ensures a bounded source snapshot if one doesn't exist yet.
-    const defaultBranch = repository.default_branch || "main";
-    const current = await getSnapshotStatus(owner, repo, defaultBranch);
-    const snapshot = current?.status === "ready"
-      ? current
-      : await queueSnapshot(owner, repo, defaultBranch, defaultBranch).catch(() => null);
-    if (snapshot?.status === "ready") {
-      require("../services/repositoryRagService").ensureIndex(owner, repo, defaultBranch).catch(() => null);
+    // allowExpiredCache makes this cache-first even when the cached metadata is
+    // older than the normal stale window; GitHub is refreshed in the background.
+    const repository = await githubRequest(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+      {},
+      { includeTopics: true, priority: "interactive", allowExpiredCache: true },
+    );
+    if (repository?.private) {
+      const error = new Error("Private repositories are not supported by this deployment.");
+      error.status = 403;
+      throw error;
     }
+
+    const actualOwner = repository.owner?.login || owner;
+    const actualRepo = repository.name || repo;
+    const defaultBranch = repository.default_branch || "";
+    const requestedBranch = getSafeRef(request.query.branch);
+    const branch = requestedBranch || defaultBranch;
+
+    let snapshot = null;
+    if (branch) {
+      await touchBranch(actualOwner, actualRepo, branch, {
+        defaultBranch: Boolean(defaultBranch && branch === defaultBranch),
+      });
+
+      const current = await getSnapshotStatus(actualOwner, actualRepo, branch);
+      if (current?.status === "ready") {
+        snapshot = current;
+      } else if (current) {
+        // Queued/syncing work is already in progress. A failed snapshot is
+        // reported as-is; the throttled on-open check below is responsible for
+        // retrying instead of hammering GitHub on every page render.
+        snapshot = current;
+      } else {
+        // No snapshot exists yet (first open). Use the last observed branch SHA
+        // when available to avoid an extra commit resolution call.
+        const metadata = await getRepositorySyncMetadata(actualOwner, actualRepo, branch).catch(() => null);
+        snapshot = await queueSnapshot(actualOwner, actualRepo, branch, metadata?.latestCommitSHA || "", {
+          baseCommitSha: metadata?.activeCommitSHA || "",
+          reason: "open",
+        }).catch(() => null);
+      }
+
+      if (snapshot?.status === "ready") {
+        require("../services/repositoryRagService").ensureIndex(actualOwner, actualRepo, branch).catch(() => null);
+      }
+
+      // Never call GitHub during this request. The durable on-open check is
+      // throttled to one HEAD check per branch per configured interval.
+      void maybeCheckFreshness(actualOwner, actualRepo, branch, { reason: "open" }).catch(() => null);
+    }
+
+    const metadata = branch
+      ? await getRepositorySyncMetadata(actualOwner, actualRepo, branch).catch(() => null)
+      : null;
+    const repositoryStale = isStaleGitHubData(repository);
+    const sync = {
+      branch,
+      defaultBranch,
+      lastSyncedAt: metadata?.lastSyncedAt || null,
+      lastCheckedAt: metadata?.lastCheckedAt || null,
+      isStale: repositoryStale || Boolean(metadata?.isStale ?? true),
+      syncStatus: metadata?.syncStatus || (snapshot?.status === "ready" ? "ready" : "idle"),
+      latestCommitSHA: metadata?.latestCommitSHA || "",
+      activeCommitSHA: metadata?.activeCommitSHA || snapshot?.commitSha || "",
+      nextSyncAt: metadata?.nextSyncAt || null,
+      lastError: metadata?.lastError || "",
+      errorCode: metadata?.errorCode || "",
+      errorMessage: metadata?.errorMessage || "",
+      overallStatus: metadata?.overallStatus || "",
+      resources: metadata?.resources || null,
+      progress: metadata?.progress || null,
+    };
+
+    // GitHub's open_issues_count includes pull requests. Prefer the true
+    // open-issue count from search; any failure falls back to the metadata
+    // field instead of blocking or inventing a value.
+    const serializedRepository = serializeRepository(repository);
+    try {
+      const issueSearch = await githubRequest(
+        "/search/issues",
+        { q: `repo:${actualOwner}/${actualRepo} is:issue is:open`, per_page: 1 },
+        { priority: "background", allowExpiredCache: true, allowStaleOnFailure: true, timeout: 4000 },
+      );
+      if (issueSearch?.partial_results !== true && Number.isFinite(Number(issueSearch?.total_count))) {
+        serializedRepository.openIssues = Number(issueSearch.total_count);
+      }
+    } catch {
+      // Keep open_issues_count from the repository metadata.
+    }
+
     return response.json({
-      repository: serializeRepository(repository),
-      cache: { stale: isStaleGitHubData(repository), status: isStaleGitHubData(repository) ? "stale" : "updated" },
-      snapshot: snapshot || { status: "failed" },
+      repository: serializedRepository,
+      cache: {
+        stale: sync.isStale,
+        status: sync.syncStatus,
+        lastSyncedAt: sync.lastSyncedAt,
+        lastCheckedAt: sync.lastCheckedAt,
+        isStale: sync.isStale,
+        syncStatus: sync.syncStatus,
+        latestCommitSHA: sync.latestCommitSHA,
+        nextSyncAt: sync.nextSyncAt,
+        errorCode: sync.errorCode,
+        errorMessage: sync.errorMessage,
+      },
+      sync,
+      snapshot: serializeSnapshot(snapshot),
     });
   } catch (error) {
     return sendRepositoryError(response, error, "repository");
@@ -318,8 +468,11 @@ async function getRepositoryBranches(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
     const branches = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`, { per_page: 100 });
+    const branchesRecord = await getResourceRecord(owner, repo, "branches", "").catch(() => null);
     return response.json({
-      branches: branches.map((branch) => ({ name: branch.name, protected: Boolean(branch.protected) })), cache: { stale: isStaleGitHubData(branches) },
+      branches: branches.map((branch) => ({ name: branch.name, protected: Boolean(branch.protected) })),
+      cache: { stale: isStaleGitHubData(branches) },
+      sync: buildResourceStatus(branchesRecord, BRANCHES_FRESH_MS),
     });
   } catch (error) {
     return sendRepositoryError(response, error, "repository branches");
@@ -368,6 +521,13 @@ async function getRepositoryActivity(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
     const branch = getSafeRef(request.query.branch);
+    const repository = await requirePublicRepository(owner, repo);
+    const trackedBranch = branch || repository?.default_branch || "";
+    if (trackedBranch) {
+      void touchBranch(repository?.owner?.login || owner, repository?.name || repo, trackedBranch, {
+        defaultBranch: Boolean(repository?.default_branch && trackedBranch === repository.default_branch),
+      });
+    }
     const contributor = getActivityContributor(request.query.contributor);
     const since = getSafeActivityDate(request.query.since, "start date");
     const until = getSafeActivityDate(request.query.until, "end date", true);
@@ -419,7 +579,12 @@ async function getRepositoryActivity(request, response) {
     }));
     const detailedCommits = detailedResults.map((result) => result.commit);
 
+    // Activity freshness is tracked independently of the snapshot: this
+    // timestamp only moves when commit-history fetches actually succeed.
+    const activityRecord = await getResourceRecord(owner, repo, "activity", trackedBranch || "").catch(() => null);
+
     return response.json({
+      sync: buildResourceStatus(activityRecord, ACTIVITY_FRESH_MS),
       summary: {
         totalCommits: commits.length,
         activeDays: days.size,
@@ -450,6 +615,15 @@ async function getRepositoryContents(request, response) {
     const { owner, repo } = getRepositoryParams(request);
     const path = getSafePath(request.query.path);
     const ref = getSafeRef(request.query.branch);
+    const repository = await requirePublicRepository(owner, repo);
+    const trackedBranch = ref || repository?.default_branch || "";
+    if (trackedBranch) {
+      // Exploring a branch opts it into tracked synchronization without making
+      // this request wait for a database write.
+      void touchBranch(repository?.owner?.login || owner, repository?.name || repo, trackedBranch, {
+        defaultBranch: Boolean(repository?.default_branch && trackedBranch === repository.default_branch),
+      });
+    }
     const pathname = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${path ? `/${encodePath(path)}` : ""}`;
     const content = await githubRequest(pathname, ref ? { ref } : {});
 
@@ -487,10 +661,17 @@ async function getRepositoryContents(request, response) {
 async function getRepositoryArchitecture(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
+    let repository = await requirePublicRepository(owner, repo);
     let branch = getSafeRef(request.query.branch);
     if (!branch) {
-      const repository = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
-      if (!repository.default_branch) {
+      if (!repository) {
+        repository = await githubRequest(
+          `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+          {},
+          { priority: "interactive", allowExpiredCache: true },
+        );
+      }
+      if (!repository?.default_branch) {
         const error = new Error("Repository has no default branch");
         error.status = 400;
         throw error;
@@ -498,12 +679,24 @@ async function getRepositoryArchitecture(request, response) {
       branch = repository.default_branch;
     }
 
-    const current = await getSnapshotStatus(owner, repo, branch);
+    const actualOwner = repository?.owner?.login || owner;
+    const actualRepo = repository?.name || repo;
+    void touchBranch(actualOwner, actualRepo, branch, {
+      defaultBranch: Boolean(repository?.default_branch && branch === repository.default_branch),
+    });
+
+    const current = await getSnapshotStatus(actualOwner, actualRepo, branch);
     let snapshot = current;
-    if (!current || current.status === "failed") {
-      snapshot = await queueSnapshot(owner, repo, branch, branch).catch(() => null);
+    if (!current) {
+      // Only the first request needs to create snapshot work. Failed snapshots
+      // are retried by the throttled synchronization scheduler.
+      const metadata = await getRepositorySyncMetadata(actualOwner, actualRepo, branch).catch(() => null);
+      snapshot = await queueSnapshot(actualOwner, actualRepo, branch, metadata?.latestCommitSHA || "", {
+        baseCommitSha: metadata?.activeCommitSHA || "",
+        reason: "architecture",
+      }).catch(() => null);
     }
-    const architecture = await scanRepository(owner, repo, branch, snapshot);
+    const architecture = await scanRepository(actualOwner, actualRepo, branch, snapshot);
     return response.json(architecture);
   } catch (error) {
     return sendRepositoryError(response, error, "repository architecture");
@@ -557,6 +750,7 @@ async function resolveBranch(owner, repo, requested) {
 async function getRepositoryPreview(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
+    await requirePublicRepository(owner, repo);
     const path = getSafePath(request.query.path);
     if (!path) {
       const error = new Error("A file path is required");
@@ -579,6 +773,7 @@ async function getRepositoryPreview(request, response) {
 async function downloadRepositoryFile(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
+    await requirePublicRepository(owner, repo);
     const path = getSafePath(request.query.path);
     const ref = getSafeRef(request.query.branch);
     if (!path) {
@@ -601,6 +796,7 @@ async function downloadRepositoryFile(request, response) {
 async function downloadRepositoryFolder(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
+    await requirePublicRepository(owner, repo);
     const path = getSafePath(request.query.path);
     const ref = getSafeRef(request.query.branch);
     if (!path) {
@@ -637,6 +833,7 @@ async function downloadRepositoryFolder(request, response) {
 async function downloadRepositoryArchive(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
+    await requirePublicRepository(owner, repo);
     const ref = getSafeRef(request.query.branch);
     const upstream = await githubStreamRequest(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/zipball/${encodeURIComponent(ref || "HEAD")}`,
@@ -773,33 +970,82 @@ async function syncRepositoryHandler(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
     const branch = getSafeRef(request.query.branch || request.body?.branch || "");
-    const force = String(request.query.force || request.body?.force || "true").toLowerCase() !== "false";
-    const { syncRepository } = require("../services/githubSyncService");
-    const result = await syncRepository(owner, repo, branch, { force, priority: "interactive" });
-    return response.json({ ok: true, ...result });
+    const force = String(request.query.force || request.body?.force || "false").toLowerCase() === "true";
+    // Queue first and return immediately. The repository page stays usable and
+    // observers poll the status endpoint for completion.
+    const { logTiming } = require("../utils/timing");
+    const ackStartedAt = Date.now();
+    const result = await scheduleRepositorySync(owner, repo, branch, {
+      reason: force ? "manual-force" : "manual",
+      force,
+    });
+    logTiming("refresh-ack", ackStartedAt, { repo: `${owner}/${repo}`, branch: result.branch || branch });
+    return response.status(202).json({ ok: true, ...result });
   } catch (error) {
     if (error.isGitHubError) {
       const payload = getGitHubErrorPayload(error, "repository");
-      return response.status(payload.status).json(payload);
+      const { classifySyncError } = require("../services/githubService");
+      const info = classifySyncError(error);
+      return response.status(payload.status).json({ ...payload, errorCode: info.code, errorMessage: info.message });
     }
-    return response.status(error.status || 500).json({ message: error.message || "Repository sync failed" });
+    // Never surface raw internal error text (database/driver messages) to clients.
+    if (error.status && error.status < 500) {
+      return response.status(error.status).json({ message: error.message || "Repository sync failed" });
+    }
+    console.error("Repository sync scheduling failed:", error.message);
+    return response.status(500).json({
+      message: "Repository update failed due to an internal error",
+      errorCode: "internal_error",
+      errorMessage: "Repository update failed due to an internal error",
+    });
   }
 }
 
 async function getRepositorySyncStatus(request, response) {
   try {
     const { owner, repo } = getRepositoryParams(request);
+    let branch = getSafeRef(request.query.branch);
+    if (!branch) {
+      const defaultState = await getDefaultBranchState(owner, repo).catch(() => null);
+      branch = defaultState?.branch || "";
+    }
+    if (!branch) {
+      const repository = await githubRequest(
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+        {},
+        { priority: "interactive", allowExpiredCache: true },
+      ).catch(() => null);
+      branch = repository?.default_branch || "";
+    }
+
     const { getCacheEntryMeta } = require("../services/githubService");
-    const meta = await getCacheEntryMeta(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+    const [meta, sync, snapshot] = await Promise.all([
+      getCacheEntryMeta(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`).catch(() => null),
+      branch ? getRepositorySyncMetadata(owner, repo, branch) : null,
+      branch ? getSnapshotStatus(owner, repo, branch).catch(() => null) : null,
+    ]);
+
     return response.json({
       ok: true,
       owner,
       repository: repo,
+      branch,
       etag: meta?.etag || "",
       lastModified: meta?.lastModified || "",
-      lastSyncedAt: meta?.lastSyncedAt || null,
-      syncStatus: meta?.syncStatus || "uncached",
-      lastError: meta?.lastError || "",
+      lastSyncedAt: sync?.lastSyncedAt || meta?.lastSyncedAt || null,
+      lastCheckedAt: sync?.lastCheckedAt || null,
+      nextSyncAt: sync?.nextSyncAt || null,
+      isStale: sync ? sync.isStale : true,
+      latestCommitSHA: sync?.latestCommitSHA || "",
+      activeCommitSHA: sync?.activeCommitSHA || "",
+      syncStatus: sync?.syncStatus || meta?.syncStatus || "uncached",
+      lastError: sync?.lastError || meta?.lastError || "",
+      errorCode: sync?.errorCode || "",
+      errorMessage: sync?.errorMessage || sync?.lastError || "",
+      overallStatus: sync?.overallStatus || "",
+      resources: sync?.resources || null,
+      progress: sync?.progress || null,
+      snapshot: serializeSnapshot(snapshot),
     });
   } catch (error) {
     return response.status(error.status || 500).json({ message: error.message || "Unable to read sync status" });

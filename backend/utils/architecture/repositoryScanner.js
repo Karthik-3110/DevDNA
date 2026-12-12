@@ -147,7 +147,7 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
     const cached = await getCachedDerived(cacheKey);
     if (cached) {
       console.log(`[Architecture] Cache HIT in ${Date.now() - start}ms for ${owner}/${repo}@${branch}:${commitSha.slice(0, 7)}`);
-      return cached;
+      return { ...cached, commitSha };
     }
   }
 
@@ -226,7 +226,7 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
   const cached = await getCachedDerived(resolvedCacheKey);
   if (cached) {
     console.log(`[Architecture] Cache HIT (after snapshot resolution) in ${Date.now() - start}ms`);
-    return cached;
+    return { ...cached, commitSha: snapshot.commitSha };
   }
 
   // 5. Select the most useful files for architecture analysis
@@ -257,6 +257,8 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
     aiInsights,
     repository: { owner, repo },
     branch,
+    // Every analysis is tied to the exact revision it was generated from.
+    commitSha: snapshot.commitSha,
     analyzedAt: new Date().toISOString(),
 
     // Indicates whether some repository files were not analyzed

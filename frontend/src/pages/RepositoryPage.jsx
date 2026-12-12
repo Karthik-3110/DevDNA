@@ -17,10 +17,11 @@ import {
   Network,
   Plus,
   Minus,
+  RefreshCw,
   Star,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import CodeViewer from "../components/CodeViewer";
@@ -33,12 +34,15 @@ import ReadmeViewer from "../components/ReadmeViewer";
 import SiteLayout from "../components/SiteLayout";
 import { EmptyState, ErrorState, Skeleton } from "../components/UIStates";
 import {
+  clearGitHubClientCache,
   fetchBranches,
   fetchRepository,
   fetchRepositoryActivity,
   fetchRepositoryArchitecture,
   fetchRepositoryContents,
+  fetchRepositorySyncStatus,
   repositoryDownloadUrl,
+  requestRepositorySync,
 } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
 
@@ -75,12 +79,147 @@ const tabs = [
   },
 ];
 
-const formatDate = (value) =>
-  value
-    ? new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-      }).format(new Date(value))
-    : "Unknown";
+const formatDate = (value) => {
+  if (!value) return "Unknown";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "Unknown";
+  // Date-only values (commit dates) are formatted in UTC so they always match
+  // the GitHub timestamp's calendar date, regardless of viewer timezone.
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).format(parsed);
+};
+
+const SYNC_ACTIVE_STATUSES = new Set(["queued", "checking", "syncing"]);
+
+const SYNC_FAILURE_STATUSES = new Set([
+  "failed",
+  "unauthorized",
+  "not_found",
+  "rate_limited",
+  "network_error",
+  "temporarily_unavailable",
+  "internal_error",
+]);
+
+function capitalize(text) {
+  return text ? `${text.charAt(0).toUpperCase()}${text.slice(1)}` : text;
+}
+
+// Short, accurate reason for a failed refresh, supplied by the backend
+// (never raw upstream/internal error text). Null when there is no failure.
+function syncFailureReason(info) {
+  if (!info || !SYNC_FAILURE_STATUSES.has(info.syncStatus)) return "";
+  if (info.errorMessage) return info.errorMessage;
+  switch (info.errorCode) {
+    case "authentication_failed":
+      return "GitHub authentication failed";
+    case "access_denied":
+      return "Access to this repository was denied";
+    case "rate_limited":
+      return "GitHub rate limit reached";
+    case "timeout":
+      return "GitHub request timed out";
+    case "network_error":
+      return "Network connection to GitHub failed";
+    case "temporarily_unavailable":
+      return "GitHub is temporarily unavailable";
+    case "not_found":
+      return "Repository not found on GitHub";
+    case "internal_error":
+      return "Repository update failed due to an internal error";
+    default:
+      break;
+  }
+  switch (info.syncStatus) {
+    case "not_found":
+      return "Repository not found on GitHub";
+    case "unauthorized":
+      return "Authorisation required";
+    case "internal_error":
+      return "Repository update failed due to an internal error";
+    default:
+      return "Update failed";
+  }
+}
+
+function syncStatusLabel(status, info = null) {
+  switch (status) {
+    case "queued":
+    case "checking":
+      return "Checking for updates...";
+    case "syncing":
+      return "Updating repository";
+    case "ready":
+      return "Up to date";
+    case "idle":
+      return "Cached repository";
+    default: {
+      if (SYNC_FAILURE_STATUSES.has(status)) {
+        return `${capitalize(syncFailureReason({ ...(info || {}), syncStatus: status }))} — showing cached data`;
+      }
+      return "Cached repository";
+    }
+  }
+}
+
+function syncStatusClasses(status) {
+  if (status === "failed" || status === "not_found" || status === "rate_limited" || status === "network_error" || status === "temporarily_unavailable" || status === "internal_error") {
+    return "border-rose-100 bg-rose-50 text-rose-700";
+  }
+  if (status === "unauthorized" || status === "partially_updated") {
+    return "border-amber-200 bg-amber-50 text-amber-800";
+  }
+  if (SYNC_ACTIVE_STATUSES.has(status)) {
+    return "border-blue-100 bg-blue-50 text-blue-700";
+  }
+  if (status === "ready") {
+    return "border-emerald-100 bg-emerald-50 text-emerald-700";
+  }
+  return "border-slate-200 bg-slate-50 text-slate-600";
+}
+
+function firstFailedResourceReason(resources) {
+  for (const resource of Object.values(resources || {})) {
+    if (SYNC_FAILURE_STATUSES.has(resource?.syncStatus) && resource.errorMessage) {
+      return resource.errorMessage;
+    }
+  }
+  return "";
+}
+
+// Top-level status rolls up metadata, snapshot, activity and branches; the
+// snapshot alone never decides it. Falls back to the snapshot-level label
+// when the backend provides no rollup (older cached responses).
+function overallStatusLabel(overall, activeStatus, syncError, resources) {
+  switch (overall) {
+    case "up_to_date":
+      return "Up to date";
+    case "updating":
+      if (activeStatus === "syncing") return "Updating repository";
+      if (activeStatus === "queued" || activeStatus === "checking") return "Checking for updates";
+      return "Updating";
+    case "partially_updated":
+      return "Partially updated — showing cached data";
+    case "cached":
+      return "Cached data";
+    case "update_failed": {
+      const reason = syncFailureReason(syncError) || firstFailedResourceReason(resources);
+      return reason ? `${capitalize(reason)} — showing cached data` : "Update failed — showing cached data";
+    }
+    default:
+      return syncStatusLabel(activeStatus, syncError);
+  }
+}
+
+const OVERALL_BADGE_CLASS_STATUS = {
+  up_to_date: "ready",
+  updating: "syncing",
+  partially_updated: "partially_updated",
+  cached: "idle",
+  update_failed: "failed",
+};
 
 /* =========================================================
    REPOSITORY PAGE
@@ -106,6 +245,15 @@ export default function RepositoryPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  const [syncInfo, setSyncInfo] = useState(null);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [pollNonce, setPollNonce] = useState(0);
+  const [justUpdatedAt, setJustUpdatedAt] = useState(0);
+  const branchRef = useRef("");
+  const repositoryKeyRef = useRef("");
+  const lastReloadedCommitRef = useRef("");
 
   const [directoryEntries, setDirectoryEntries] =
     useState({});
@@ -259,14 +407,21 @@ export default function RepositoryPage() {
 
         if (!live) return;
 
+        const repositoryKey = `${owner}/${repo}`.toLowerCase();
+        const sameRepository = repositoryKeyRef.current === repositoryKey;
+        repositoryKeyRef.current = repositoryKey;
+        const currentBranch = sameRepository ? branchRef.current : "";
         const initialBranch =
+          currentBranch ||
           nextRepository.defaultBranch ||
           nextBranches[0]?.name ||
           "";
 
         setRepository(nextRepository);
+        setSyncInfo(nextRepository.sync || null);
         setBranches(nextBranches);
         setBranch(initialBranch);
+        branchRef.current = initialBranch;
 
         if (initialBranch) {
           // Parallelize initial root directory and README candidate search
@@ -307,6 +462,7 @@ export default function RepositoryPage() {
   }, [
     owner,
     repo,
+    refreshKey,
     loadDirectory,
     loadReadme,
   ]);
@@ -319,6 +475,7 @@ export default function RepositoryPage() {
     const nextBranch = event.target.value;
 
     setBranch(nextBranch);
+    branchRef.current = nextBranch;
     setDirectoryEntries({});
     setExpandedPaths(new Set());
     setSelectedPath("");
@@ -335,6 +492,129 @@ export default function RepositoryPage() {
       rootItems,
       nextBranch
     );
+  }
+
+  /* =======================================================
+     SYNC STATUS POLLING + MANUAL REFRESH
+     ======================================================= */
+
+  useEffect(() => {
+    if (!owner || !repo || !branch) return undefined;
+    let cancelled = false;
+    let timer = null;
+    let sequence = 0;
+    let failures = 0;
+    let probes = 0;
+    let wasActive = SYNC_ACTIVE_STATUSES.has(syncInfo?.syncStatus) || syncInfo?.overallStatus === "updating";
+    let justTimer = null;
+
+    const scheduleNext = (delay) => {
+      if (cancelled) return;
+      timer = window.setTimeout(poll, delay);
+    };
+
+    async function poll() {
+      if (cancelled) return;
+      const mySequence = (sequence += 1);
+      try {
+        const status = await fetchRepositorySyncStatus(owner, repo, branch);
+        // Ignore responses superseded by a newer poll.
+        if (cancelled || mySequence !== sequence) return;
+        failures = 0;
+        setSyncInfo((previous) => ({ ...(previous || {}), ...status }));
+
+        const active =
+          SYNC_ACTIVE_STATUSES.has(status.syncStatus) || status.overallStatus === "updating";
+
+        if (active) {
+          wasActive = true;
+          scheduleNext(2_000);
+          return;
+        }
+
+        // Terminal state reached.
+        const newActiveCommit = status.activeCommitSHA || "";
+        const displayedCommit = repository?.activeCommitSHA || "";
+        const commitChanged =
+          status.syncStatus === "ready" &&
+          newActiveCommit &&
+          displayedCommit &&
+          newActiveCommit !== displayedCommit &&
+          lastReloadedCommitRef.current !== newActiveCommit;
+        if (commitChanged) lastReloadedCommitRef.current = newActiveCommit;
+
+        if (wasActive) {
+          // A refresh we were watching just finished: reload the displayed
+          // data once and show the completion state, then stop polling.
+          wasActive = false;
+          if (status.syncStatus === "ready") {
+            setJustUpdatedAt(Date.now());
+            if (justTimer) window.clearTimeout(justTimer);
+            justTimer = window.setTimeout(() => setJustUpdatedAt(0), 10_000);
+          }
+          clearGitHubClientCache(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+          setRefreshKey((value) => value + 1);
+          return;
+        }
+
+        // Not active and nothing was running: probe once more shortly (the
+        // on-open check may have been queued after this effect started),
+        // then stop polling entirely. Manual refresh restarts via pollNonce.
+        probes += 1;
+        if (probes < 2) scheduleNext(4_000);
+      } catch {
+        if (cancelled || mySequence !== sequence) return;
+        failures += 1;
+        scheduleNext(Math.min(30_000, 2_000 * 2 ** failures));
+      }
+    }
+
+    scheduleNext(
+      SYNC_ACTIVE_STATUSES.has(syncInfo?.syncStatus) || syncInfo?.overallStatus === "updating" ? 500 : 1_000,
+    );
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+      if (justTimer) window.clearTimeout(justTimer);
+    };
+    // syncInfo.status is intentionally read only to pick the first delay; the
+    // effect must not restart every time the poll updates the status.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [owner, repo, branch, repository?.activeCommitSHA, pollNonce]);
+
+  async function handleRefresh() {
+    if (syncBusy) return;
+    setSyncBusy(true);
+    try {
+      const result = await requestRepositorySync(owner, repo, branch);
+      setSyncInfo((previous) => ({
+        ...(previous || {}),
+        ...result,
+        syncStatus: result.syncStatus || (result.queued || result.running ? "queued" : "ready"),
+      }));
+    } catch (refreshError) {
+      const codeToStatus = {
+        authentication_failed: "unauthorized",
+        access_denied: "unauthorized",
+        not_found: "not_found",
+        rate_limited: "rate_limited",
+        network_error: "network_error",
+        timeout: "network_error",
+        temporarily_unavailable: "temporarily_unavailable",
+        internal_error: "internal_error",
+      };
+      setSyncInfo((previous) => ({
+        ...(previous || {}),
+        syncStatus: codeToStatus[refreshError.errorCode] || "failed",
+        errorCode: refreshError.errorCode || "failed",
+        errorMessage: refreshError.errorMessage || refreshError.message || "Unable to start repository refresh",
+        lastError: refreshError.message || "Unable to start repository refresh",
+      }));
+    } finally {
+      setSyncBusy(false);
+      // Restart the status poll immediately with the queued state.
+      setPollNonce((value) => value + 1);
+    }
   }
 
   /* =======================================================
@@ -469,6 +749,40 @@ export default function RepositoryPage() {
     ? selectedPath.split("/")
     : [];
 
+  const activeSyncStatus = syncInfo?.syncStatus || repository.syncStatus || "idle";
+  const overallStatus = syncInfo?.overallStatus || repository.overallStatus || "";
+  const syncResources = syncInfo?.resources || repository.resources || null;
+  const isSyncActive = SYNC_ACTIVE_STATUSES.has(activeSyncStatus) || overallStatus === "updating" || syncBusy;
+  const lastSyncedAt = syncInfo?.lastSyncedAt || repository.lastSyncedAt || null;
+  const syncError = {
+    syncStatus: activeSyncStatus,
+    errorCode: syncInfo?.errorCode || repository.errorCode || "",
+    errorMessage: syncInfo?.errorMessage || syncInfo?.lastError || repository.errorMessage || repository.lastError || "",
+  };
+  const failureReason = syncFailureReason(syncError) || firstFailedResourceReason(syncResources);
+  const snapshotProgress = syncResources?.snapshot?.progress || syncInfo?.progress || null;
+  const fileProgressText =
+    overallStatus === "updating" &&
+    snapshotProgress?.stage === "downloading files" &&
+    Number(snapshotProgress.total) > 0
+      ? `Updating files (${Number(snapshotProgress.current || 0)}/${Number(snapshotProgress.total)})`
+      : "";
+  const badgeText = fileProgressText
+    ? fileProgressText
+    : justUpdatedAt && Date.now() - justUpdatedAt < 10_000 && overallStatus !== "update_failed"
+      ? "Updated just now"
+      : overallStatus
+        ? overallStatusLabel(overallStatus, activeSyncStatus, syncError, syncResources)
+        : syncStatusLabel(activeSyncStatus, syncError);
+  const badgeClassStatus = overallStatus
+    ? OVERALL_BADGE_CLASS_STATUS[overallStatus] || activeSyncStatus
+    : activeSyncStatus;
+  const cacheNotice = failureReason
+    ? `Showing cached data — ${failureReason.charAt(0).toLowerCase()}${failureReason.slice(1)}.`
+    : isSyncActive
+      ? "Showing cached GitHub data while updates are checked."
+      : "Showing cached GitHub data that may be out of date.";
+
   return (
     <SiteLayout showFooter={false}>
       <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
@@ -495,7 +809,7 @@ export default function RepositoryPage() {
           ================================================= */}
 
           <header className="relative mt-4 overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
-            {repository.cacheStale ? <p className="mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">Showing cached GitHub data while GitHub is unavailable.</p> : null}
+            {repository.cacheStale && overallStatus !== "up_to_date" ? <p className="mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{cacheNotice}</p> : null}
 
             <div className="relative p-4 sm:p-7">
 
@@ -522,9 +836,33 @@ export default function RepositoryPage() {
                     {repository.name}
                   </h1>
 
-                  <span className={`mt-3 inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${repository.snapshotStatus === "ready" ? "border-emerald-100 bg-emerald-50 text-emerald-700" : repository.snapshotStatus === "failed" ? "border-rose-100 bg-rose-50 text-rose-700" : "border-blue-100 bg-blue-50 text-blue-700"}`}>
-                    {repository.snapshotStatus === "ready" ? "Source snapshot cached" : repository.snapshotStatus === "failed" ? "Source snapshot failed" : "Source snapshot syncing"}
-                  </span>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${repository.snapshotStatus === "ready" ? "border-emerald-100 bg-emerald-50 text-emerald-700" : repository.snapshotStatus === "failed" ? "border-rose-100 bg-rose-50 text-rose-700" : "border-blue-100 bg-blue-50 text-blue-700"}`}>
+                      {repository.snapshotStatus === "ready" ? "Source snapshot cached" : repository.snapshotStatus === "failed" ? "Source snapshot failed" : "Source snapshot syncing"}
+                    </span>
+
+                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${syncStatusClasses(badgeClassStatus)}`}>
+                      <span className={`h-1.5 w-1.5 rounded-full bg-current ${isSyncActive ? "animate-pulse" : ""}`} />
+                      {badgeText}
+                    </span>
+
+                    {lastSyncedAt ? (
+                      <span className="text-xs font-medium text-slate-500">
+                        Last synced {formatDateTime(lastSyncedAt)}
+                      </span>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={handleRefresh}
+                      disabled={isSyncActive}
+                      title="Queue a synchronization check for this repository"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#dbe9f8] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <RefreshCw size={13} className={isSyncActive ? "animate-spin" : ""} />
+                      {isSyncActive ? "Refreshing…" : "Refresh"}
+                    </button>
+                  </div>
 
                   <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base">
                     {repository.description ||
@@ -557,21 +895,21 @@ export default function RepositoryPage() {
 
                 <RepositoryStat
                   icon={Star}
-                  label="Stars"
+                  label={repository.stars === 1 ? "Star" : "Stars"}
                   value={repository.stars}
                   iconClass="text-amber-500"
                 />
 
                 <RepositoryStat
                   icon={GitFork}
-                  label="Forks"
+                  label={repository.forks === 1 ? "Fork" : "Forks"}
                   value={repository.forks}
                   iconClass="text-blue-600"
                 />
 
                 <RepositoryStat
                   icon={Eye}
-                  label="Watchers"
+                  label={repository.watchers === 1 ? "Watcher" : "Watchers"}
                   value={repository.watchers}
                   iconClass="text-slate-500"
                 />
@@ -769,7 +1107,11 @@ function RepositoryStat({
         </p>
 
         <p className="mt-0.5 truncate text-sm font-bold text-slate-800">
-          {value}
+          {value === null || value === undefined
+            ? "—"
+            : typeof value === "number"
+              ? value.toLocaleString()
+              : value}
         </p>
       </div>
     </div>
@@ -800,11 +1142,13 @@ function Overview({
     ],
     [
       "Repository size",
-      `${repository.size || 0} KB`,
+      repository.size >= 1024
+        ? `${(repository.size / 1024).toFixed(1)} MB`
+        : `${repository.size || 0} KB`,
     ],
     [
       "Visibility",
-      repository.visibility || "Public",
+      repository.visibility ? capitalize(repository.visibility) : "Public",
     ],
   ];
 
@@ -1133,7 +1477,9 @@ function inputDate(daysAgo = 0) {
 
 function formatDateTime(value) {
   if (!value) return "Unknown";
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "Unknown";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
 }
 
 function activityDay(value) {
@@ -1213,6 +1559,38 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
     return groups;
   }, {});
 
+  // Activity freshness comes from its own tracked sync record, never from
+  // the snapshot timestamp, and an empty successful result is distinguished
+  // from a failed retrieval.
+  const activitySync = activity?.sync || null;
+  const activitySyncStatus = activitySync?.syncStatus || "";
+  const activityIsStale = activitySync ? activitySync.isStale : Boolean(activity?.cache?.stale);
+  let activityChip = null;
+  if (activity) {
+    if (SYNC_FAILURE_STATUSES.has(activitySyncStatus)) {
+      const reason = activitySync?.errorMessage || activitySync?.lastError || "";
+      activityChip = {
+        text: reason ? `${capitalize(reason)} — showing cached data` : "Activity update failed — showing cached data",
+        classes: "border-rose-100 bg-rose-50 text-rose-700",
+      };
+    } else if (SYNC_ACTIVE_STATUSES.has(activitySyncStatus)) {
+      activityChip = { text: "Checking for new activity", classes: "border-blue-100 bg-blue-50 text-blue-700" };
+    } else if (activitySync?.lastSuccessfulSyncAt && !activityIsStale) {
+      if (!activity.commits?.length && activity.summary?.totalCommits === 0) {
+        activityChip = { text: "No repository activity found", classes: "border-slate-200 bg-slate-50 text-slate-600" };
+      } else {
+        const updatedAt = new Date(activitySync.lastSuccessfulSyncAt).getTime();
+        const justNow = Number.isFinite(updatedAt) && Date.now() - updatedAt < 60_000;
+        activityChip = {
+          text: justNow ? "Activity updated just now" : `Activity updated on ${formatDate(activitySync.lastSuccessfulSyncAt)}`,
+          classes: "border-emerald-100 bg-emerald-50 text-emerald-700",
+        };
+      }
+    } else if (activityIsStale) {
+      activityChip = { text: "Showing cached activity — refresh pending", classes: "border-amber-200 bg-amber-50 text-amber-800" };
+    }
+  }
+
   return (
     <section className="mt-6 space-y-6">
       <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -1222,7 +1600,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
             <h2 className="mt-4 text-2xl font-extrabold text-slate-950">Repository activity</h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">Commit history from GitHub for {repository.fullName || `${owner}/${repo}`}.</p>
           </div>
-          {activity?.cache?.stale ? <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">Showing cached GitHub activity</span> : null}
+          {activityChip ? <span className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${activityChip.classes}`}>{activityChip.text}</span> : null}
         </div>
 
         <form onSubmit={applyFilters} className="mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-end">

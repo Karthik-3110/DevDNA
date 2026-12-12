@@ -159,6 +159,50 @@ test("GitHub webhook verifies HMAC-SHA256 signature and invalidates pushed repos
   }
 });
 
+test("webhook refuses events without a configured secret and rejects unknown event types", async () => {
+  const originalSecret = process.env.GITHUB_WEBHOOK_SECRET;
+  delete process.env.GITHUB_WEBHOOK_SECRET;
+  const makeRes = () => ({
+    statusCode: 200,
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  });
+
+  try {
+    const unsigned = makeRes();
+    await handleGitHubWebhook(
+      { headers: { "x-github-event": "push" }, body: {}, rawBody: Buffer.from("{}") },
+      unsigned,
+    );
+    assert.equal(unsigned.statusCode, 503);
+
+    process.env.GITHUB_WEBHOOK_SECRET = "event_test_secret";
+    const rawBody = Buffer.from("{}");
+    const signature = `sha256=${crypto.createHmac("sha256", "event_test_secret").update(rawBody).digest("hex")}`;
+    const missingEvent = makeRes();
+    await handleGitHubWebhook(
+      { headers: { "x-hub-signature-256": signature }, body: {}, rawBody },
+      missingEvent,
+    );
+    assert.equal(missingEvent.statusCode, 400);
+
+    const ignored = makeRes();
+    await handleGitHubWebhook(
+      {
+        headers: { "x-github-event": "meta", "x-hub-signature-256": signature },
+        body: {},
+        rawBody,
+      },
+      ignored,
+    );
+    assert.equal(ignored.statusCode, 200);
+    assert.equal(ignored.body.ignored, true);
+  } finally {
+    if (originalSecret === undefined) delete process.env.GITHUB_WEBHOOK_SECRET;
+    else process.env.GITHUB_WEBHOOK_SECRET = originalSecret;
+  }
+});
+
 test("syncs updated followers (3 -> 4), following, bio, website, and LinkedIn social link without mixing users", async () => {
   const originalFetch = global.fetch;
   let aliceFollowers = 3;

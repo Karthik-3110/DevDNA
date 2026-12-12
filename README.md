@@ -222,6 +222,12 @@ CLIENT_ORIGIN=http://localhost:5173
 | `GITHUB_TOKEN` | Server-side token used for authenticated GitHub API requests. |
 | `GEMINI_API_KEY` | Server-side key for Gemini-powered features. |
 | `CLIENT_ORIGIN` | Allowed frontend origin for CORS, if used by the backend configuration. |
+| `GITHUB_WEBHOOK_SECRET` | HMAC secret for the `/api/webhooks/github` endpoint. Push events are rejected when this is unset. |
+| `REPO_SYNC_INTERVAL_HOURS` | Full branch synchronization interval. Default `24`. |
+| `REPO_ACTIVE_WINDOW_DAYS` | Repositories opened within this window are scheduled for background sync. Default `30`. |
+| `REPO_OPEN_CHECK_MINUTES` | Minimum interval between on-open branch HEAD checks. Default `15`. |
+| `GITHUB_SYNC_POLL_MS` | How often the durable scheduler scans for due work. Default `900000` (15 minutes). |
+| `SYNC_SCHEDULER_BATCH`, `SYNC_MAX_ATTEMPTS`, `SYNC_JOB_LOCK_MS`, `SYNC_BRANCH_LOCK_MS` | Background queue tuning. Safe defaults are applied when omitted. |
 
 **Important:** Check `backend/.env.example` and the backend's environment validation for the exact variables required by the current code. Add any additional required values there. Never commit `.env` files or expose server-side secrets through frontend variables.
 
@@ -266,6 +272,20 @@ Depending on the endpoint and current backend implementation, the data layer may
 - Reuse of cached responses when GitHub returns `304 Not Modified`.
 - Background refresh and incremental repository processing where supported.
 - Rate-limit-aware request handling.
+
+### Repository synchronization
+
+Repository pages are cache-first. A valid MongoDB snapshot is returned immediately, and a durable background job refreshes it. Each tracked branch keeps its own commit SHA, last check, last successful sync, next sync time and status. The scheduler synchronizes active branches about every 24 hours; opening a repository also queues a throttled (default 15 minute) branch HEAD check so changes are detected sooner without calling GitHub on every page render.
+
+When a branch advances, source blobs already present in the previous snapshot are reused by content SHA. Only new or changed blobs are downloaded. The new snapshot is assembled and validated before it becomes active; if synchronization fails, the previous snapshot and commit SHA remain published. GitHub compare responses are treated as advisory only: a recursive tree for the target commit is always the authoritative file list, and truncated or diverged comparisons trigger a safe full-tree rebuild.
+
+Freshness is tracked per resource — repository metadata, source snapshot, commit activity, and branch list each keep their own last-successful-sync time, status, and error. The repository page's top-level status ("Up to date", "Updating", "Partially updated", "Cached data", "Update failed") is a rollup of all four and is only "Up to date" when every resource is current; the Activity section reports its own status independently.
+
+The scheduler selects repositories accessed within `REPO_ACTIVE_WINDOW_DAYS` and stores the schedule in MongoDB. Pending jobs survive restarts, and unique job keys plus expiring branch leases prevent concurrent duplicate work across processes.
+
+Push webhooks are supported for repositories where an administrator has configured a webhook with `GITHUB_WEBHOOK_SECRET`. Delivery IDs are stored for idempotency. Webhook payloads only trigger a verified GitHub synchronization; they are never used as repository content.
+
+This deployment has no end-user GitHub authentication, so private repository data is not served from the shared cache.
 
 Cached data is not necessarily the latest data. When GitHub is unavailable or rate limited, the application may need to show the last successfully stored response. Data freshness depends on endpoint behavior, refresh scheduling, API limits, and network availability; instant updates cannot be guaranteed for every public profile or repository.
 

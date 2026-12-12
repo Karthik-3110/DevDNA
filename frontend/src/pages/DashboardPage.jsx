@@ -41,9 +41,13 @@ const PANEL =
 const EYEBROW = "text-[10px] font-bold uppercase tracking-[0.19em] text-[#174A91]";
 const DASHBOARD_SECTIONS = new Set(["overview", "repositories", "activity", "languages"]);
 
+// "Updated" ordering follows the last code push (pushed_at), with the
+// metadata timestamp only as a fallback for repositories never pushed to.
+const lastPushTime = (repo) => new Date(repo.pushedAt || repo.pushed_at || repo.updatedAt || repo.updated_at || 0).getTime() || 0;
+
 const sorters = {
-  updated: (a, b) => new Date(b.updatedAt || b.updated_at || 0) - new Date(a.updatedAt || a.updated_at || 0),
-  oldest: (a, b) => new Date(a.updatedAt || a.updated_at || 0) - new Date(b.updatedAt || b.updated_at || 0),
+  updated: (a, b) => lastPushTime(b) - lastPushTime(a),
+  oldest: (a, b) => lastPushTime(a) - lastPushTime(b),
   az: (a, b) => (a.name || "").localeCompare(b.name || ""),
   za: (a, b) => (b.name || "").localeCompare(a.name || ""),
   stars: (a, b) => Number(b.stars || b.stargazers_count || 0) - Number(a.stars || a.stargazers_count || 0),
@@ -58,6 +62,7 @@ function formatDate(value) {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: "UTC",
   }).format(parsed);
 }
 
@@ -1038,6 +1043,8 @@ function ActivityPanel({ profile, repositories, loading }) {
               const owner = typeof repository.owner === "string"
                 ? repository.owner
                 : repository.owner?.login || profile?.username;
+              const pushedAt = repository.pushedAt || repository.pushed_at;
+              const hasPushDate = Boolean(pushedAt) && !Number.isNaN(new Date(pushedAt).getTime());
               return (
                 <li key={repository.id || repository.fullName || repository.name} className="group flex flex-col gap-2 rounded-xl px-3 py-3 transition-colors duration-200 hover:bg-blue-50/60 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
@@ -1052,7 +1059,7 @@ function ActivityPanel({ profile, repositories, loading }) {
                       <span className="text-sm font-bold text-slate-800">{repository.name}</span>
                     )}
                     <p className="mt-1 text-xs text-slate-500">
-                      Updated {formatDate(repository.updatedAt || repository.updated_at)}
+                      {hasPushDate ? `Updated ${formatDate(pushedAt)}` : "No commits yet"}
                     </p>
                   </div>
                   <span className="inline-flex w-fit items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-600 group-hover:bg-white">

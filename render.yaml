@@ -18,6 +18,18 @@ services:
         sync: false
       - key: GITHUB_WEBHOOK_SECRET
         sync: false
+      - key: REPO_SYNC_INTERVAL_HOURS
+        value: 24
+      - key: REPO_ACTIVE_WINDOW_DAYS
+        value: 30
+      - key: REPO_OPEN_CHECK_MINUTES
+        value: 15
+      - key: GITHUB_SYNC_POLL_MS
+        value: 900000
+      - key: SYNC_SCHEDULER_BATCH
+        value: 5
+      - key: SYNC_MAX_ATTEMPTS
+        value: 4
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
