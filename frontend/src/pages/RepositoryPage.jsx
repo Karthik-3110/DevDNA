@@ -79,6 +79,116 @@ const tabs = [
   },
 ];
 
+/* =========================================================
+   ANIMATION HELPERS
+   ========================================================= */
+
+const ANIMATION_CSS = `
+@keyframes rp-fade-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+@keyframes rp-slide-in { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
+@keyframes rp-pop { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes rp-cell-in { from { opacity: 0; transform: scale(.3); } to { opacity: 1; transform: none; } }
+@keyframes rp-float { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(-14px, 12px, 0); } }
+@keyframes rp-bar { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
+@keyframes rp-sweep { from { transform: translateX(-120%) skewX(-18deg); } to { transform: translateX(380%) skewX(-18deg); } }
+.rp-fade-in { animation: rp-fade-in .6s cubic-bezier(.22, 1, .36, 1) both; }
+.rp-slide-in { animation: rp-slide-in .5s cubic-bezier(.22, 1, .36, 1) both; }
+.rp-pop { animation: rp-pop .3s cubic-bezier(.22, 1, .36, 1) both; }
+.rp-cell-in { animation: rp-cell-in .45s cubic-bezier(.22, 1, .36, 1) both; }
+.rp-float { animation: rp-float 9s ease-in-out infinite; }
+.rp-bar { background-size: 200% 100%; animation: rp-bar 5s linear infinite; }
+.rp-sweep { position: relative; overflow: hidden; }
+.rp-sweep::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 26%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); transform: translateX(-120%) skewX(-18deg); pointer-events: none; }
+.rp-sweep:hover::before { animation: rp-sweep 1s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .rp-fade-in, .rp-slide-in, .rp-pop, .rp-cell-in, .rp-float, .rp-bar { animation: none !important; }
+  .rp-sweep:hover::before { animation: none !important; display: none; }
+}
+`;
+
+const prefersReducedMotion = () =>
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function useInView(threshold = 0.12) {
+  const ref = useRef(null);
+  const [inView, setInView] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return undefined;
+    if (prefersReducedMotion() || typeof IntersectionObserver === "undefined") {
+      setInView(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setInView(true);
+          observer.disconnect();
+        }
+      },
+      { threshold }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [threshold]);
+  return [ref, inView];
+}
+
+// Fades and slides content in once it scrolls into view.
+function Reveal({ children, delay = 0, className = "" }) {
+  const [ref, inView] = useInView();
+  return (
+    <div
+      ref={ref}
+      style={{ transitionDelay: inView ? `${delay}ms` : "0ms" }}
+      className={`transition-all duration-700 ease-out motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0"} ${className}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+// Counts from the previous value to the new one, so changes don't flicker back to 0.
+function CountUp({ value, start = true, duration = 1000 }) {
+  const target = Number.isFinite(Number(value)) ? Number(value) : 0;
+  const [current, setCurrent] = useState(0);
+  const from = useRef(0);
+
+  useEffect(() => {
+    if (!start) return undefined;
+    if (prefersReducedMotion()) {
+      setCurrent(target);
+      from.current = target;
+      return undefined;
+    }
+    let frame;
+    let began;
+    const startValue = from.current;
+    const tick = (now) => {
+      began ??= now;
+      const t = Math.min((now - began) / duration, 1);
+      const next = Math.round(startValue + (target - startValue) * (1 - Math.pow(1 - t, 3)));
+      setCurrent(next);
+      from.current = next;
+      if (t < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [start, target, duration]);
+
+  return (
+    <>
+      <span aria-hidden="true">{current.toLocaleString()}</span>
+      <span className="sr-only">{target.toLocaleString()}</span>
+    </>
+  );
+}
+
+// Staggered entrance for items in a list or grid (capped so long lists stay snappy).
+const stagger = (index, step = 60, max = 10) => ({ animationDelay: `${Math.min(index, max) * step}ms` });
+
 const formatDate = (value) => {
   if (!value) return "Unknown";
   const parsed = new Date(value);
@@ -426,9 +536,9 @@ export default function RepositoryPage() {
         if (initialBranch) {
           // Parallelize initial root directory and README candidate search
           const rootPromise = loadDirectory("", initialBranch);
-          
+
           // Pre-warm architecture cache in the background right on repo entry
-          fetchRepositoryArchitecture(owner, repo, initialBranch).catch(() => {});
+          fetchRepositoryArchitecture(owner, repo, initialBranch).catch(() => { });
 
           const rootItems = await rootPromise;
           if (live) {
@@ -714,13 +824,14 @@ export default function RepositoryPage() {
   if (error || !repository) {
     return (
       <SiteLayout showFooter={false}>
+        <style>{ANIMATION_CSS}</style>
         <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
           <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
             <Link
               to={`/dashboard?user=${encodeURIComponent(
                 owner
               )}`}
-              className="group inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
+              className="group rp-slide-in inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
             >
               <ArrowLeft
                 size={16}
@@ -730,7 +841,7 @@ export default function RepositoryPage() {
               Back to dashboard
             </Link>
 
-            <div className="mt-5">
+            <div className="rp-fade-in mt-5">
               <ErrorState
                 title="Repository unavailable"
                 message={
@@ -763,8 +874,8 @@ export default function RepositoryPage() {
   const snapshotProgress = syncResources?.snapshot?.progress || syncInfo?.progress || null;
   const fileProgressText =
     overallStatus === "updating" &&
-    snapshotProgress?.stage === "downloading files" &&
-    Number(snapshotProgress.total) > 0
+      snapshotProgress?.stage === "downloading files" &&
+      Number(snapshotProgress.total) > 0
       ? `Updating files (${Number(snapshotProgress.current || 0)}/${Number(snapshotProgress.total)})`
       : "";
   const badgeText = fileProgressText
@@ -785,6 +896,7 @@ export default function RepositoryPage() {
 
   return (
     <SiteLayout showFooter={false}>
+      <style>{ANIMATION_CSS}</style>
       <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
         <div className="mx-auto max-w-7xl px-3 py-5 sm:px-6 sm:py-8 lg:px-8">
 
@@ -794,7 +906,7 @@ export default function RepositoryPage() {
 
           <Link
             to={`/dashboard?user=${encodeURIComponent(owner)}&section=repositories`}
-            className="group inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
+            className="group rp-slide-in inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
           >
             <ArrowLeft
               size={16}
@@ -808,8 +920,12 @@ export default function RepositoryPage() {
               REPOSITORY HERO
           ================================================= */}
 
-          <header className="relative mt-4 overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
-            {repository.cacheStale && overallStatus !== "up_to_date" ? <p className="mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{cacheNotice}</p> : null}
+          <header className="rp-fade-in relative mt-4 overflow-hidden rounded-xl border border-[#dbe9f8] bg-white transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)]" style={{ animationDelay: "80ms" }}>
+            {/* Animated accent line + drifting glow */}
+            <span aria-hidden="true" className="rp-bar pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-[#2563EB] via-[#06BCD4] to-[#2563EB]" />
+            <div aria-hidden="true" className="rp-float pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-[#dff6fc] opacity-70 blur-3xl" />
+
+            {repository.cacheStale && overallStatus !== "up_to_date" ? <p className="rp-pop relative mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{cacheNotice}</p> : null}
 
             <div className="relative p-4 sm:p-7">
 
@@ -818,7 +934,7 @@ export default function RepositoryPage() {
                 {/* Repository info */}
                 <div className="min-w-0">
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="rp-fade-in flex flex-wrap items-center gap-2" style={{ animationDelay: "160ms" }}>
                     <span className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.12em] text-blue-700">
                       {repository.owner}
                     </span>
@@ -832,17 +948,20 @@ export default function RepositoryPage() {
                     </span>
                   </div>
 
-                  <h1 className="mt-3 break-words text-2xl font-extrabold tracking-tight text-slate-950 sm:text-4xl">
+                  <h1 className="rp-fade-in mt-3 break-words text-2xl font-extrabold tracking-tight text-slate-950 sm:text-4xl" style={{ animationDelay: "230ms" }}>
                     {repository.name}
                   </h1>
 
-                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <div className="rp-fade-in mt-3 flex flex-wrap items-center gap-2" style={{ animationDelay: "300ms" }}>
                     <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${repository.snapshotStatus === "ready" ? "border-emerald-100 bg-emerald-50 text-emerald-700" : repository.snapshotStatus === "failed" ? "border-rose-100 bg-rose-50 text-rose-700" : "border-blue-100 bg-blue-50 text-blue-700"}`}>
                       {repository.snapshotStatus === "ready" ? "Source snapshot cached" : repository.snapshotStatus === "failed" ? "Source snapshot failed" : "Source snapshot syncing"}
                     </span>
 
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold ${syncStatusClasses(badgeClassStatus)}`}>
-                      <span className={`h-1.5 w-1.5 rounded-full bg-current ${isSyncActive ? "animate-pulse" : ""}`} />
+                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors duration-500 ${syncStatusClasses(badgeClassStatus)}`}>
+                      <span className="relative flex h-1.5 w-1.5">
+                        {isSyncActive && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-current opacity-60" />}
+                        <span className={`relative h-1.5 w-1.5 rounded-full bg-current ${isSyncActive ? "animate-pulse" : ""}`} />
+                      </span>
                       {badgeText}
                     </span>
 
@@ -857,35 +976,35 @@ export default function RepositoryPage() {
                       onClick={handleRefresh}
                       disabled={isSyncActive}
                       title="Queue a synchronization check for this repository"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#dbe9f8] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] disabled:cursor-not-allowed disabled:opacity-60"
+                      className="group/refresh inline-flex items-center gap-1.5 rounded-lg border border-[#dbe9f8] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#08152F] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-sm active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
                     >
-                      <RefreshCw size={13} className={isSyncActive ? "animate-spin" : ""} />
+                      <RefreshCw size={13} className={isSyncActive ? "animate-spin" : "transition-transform duration-500 group-hover/refresh:rotate-180"} />
                       {isSyncActive ? "Refreshing…" : "Refresh"}
                     </button>
                   </div>
 
-                  <p className="mt-3 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base">
+                  <p className="rp-fade-in mt-3 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base" style={{ animationDelay: "370ms" }}>
                     {repository.description ||
                       "No description provided for this repository."}
                   </p>
 
                 </div>
 
-                <div className="flex w-full flex-wrap gap-2 sm:w-fit">
+                <div className="rp-fade-in flex w-full flex-wrap gap-2 sm:w-fit" style={{ animationDelay: "420ms" }}>
                   <a
                     href={repository.htmlUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="group inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3.5 py-2.5 text-sm font-semibold text-white transition-colors duration-200 hover:bg-[#06BCD4] hover:text-[#08152F] sm:flex-none sm:px-4"
+                    className="group rp-sweep inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3.5 py-2.5 text-sm font-semibold text-white transition-all duration-300 hover:-translate-y-0.5 hover:bg-[#06BCD4] hover:text-[#08152F] hover:shadow-lg active:scale-95 sm:flex-none sm:px-4"
                   >
                     <span>Open on GitHub</span>
                     <ExternalLink size={15} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                   </a>
                   <a
                     href={repositoryDownloadUrl(owner, repo, "", { branch })}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#08152F] transition-colors hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] sm:flex-none sm:px-4"
+                    className="group inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#08152F] transition-all duration-300 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-md active:scale-95 sm:flex-none sm:px-4"
                   >
-                    <Download size={15} /> Download repository
+                    <Download size={15} className="transition-transform duration-200 group-hover:translate-y-0.5" /> Download repository
                   </a>
                 </div>
               </div>
@@ -898,6 +1017,7 @@ export default function RepositoryPage() {
                   label={repository.stars === 1 ? "Star" : "Stars"}
                   value={repository.stars}
                   iconClass="text-amber-500"
+                  index={0}
                 />
 
                 <RepositoryStat
@@ -905,6 +1025,7 @@ export default function RepositoryPage() {
                   label={repository.forks === 1 ? "Fork" : "Forks"}
                   value={repository.forks}
                   iconClass="text-blue-600"
+                  index={1}
                 />
 
                 <RepositoryStat
@@ -912,6 +1033,7 @@ export default function RepositoryPage() {
                   label={repository.watchers === 1 ? "Watcher" : "Watchers"}
                   value={repository.watchers}
                   iconClass="text-slate-500"
+                  index={2}
                 />
 
                 <RepositoryStat
@@ -920,6 +1042,7 @@ export default function RepositoryPage() {
                     repository.language ||
                     "Not reported"
                   }
+                  index={3}
                 />
 
               </div>
@@ -931,7 +1054,8 @@ export default function RepositoryPage() {
           ================================================= */}
 
           <nav
-            className="mt-6 flex overflow-x-auto border-b border-slate-200"
+            className="rp-fade-in mt-6 flex overflow-x-auto border-b border-slate-200"
+            style={{ animationDelay: "240ms" }}
             aria-label="Repository sections"
           >
             {tabs.map(
@@ -950,29 +1074,26 @@ export default function RepositoryPage() {
                     onClick={() =>
                       setActiveTab(id)
                     }
-                    className={`group relative inline-flex shrink-0 items-center gap-2 px-4 py-3.5 text-sm font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                      active
+                    className={`group relative inline-flex shrink-0 items-center gap-2 px-4 py-3.5 text-sm font-semibold transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${active
                         ? "text-[#08152F]"
                         : "text-slate-500 hover:text-[#2563EB]"
-                    }`}
+                      }`}
                   >
                     <Icon
                       size={16}
-                      className={`transition-colors duration-200 ${
-                        active
-                          ? "text-[#2563EB]"
-                          : "text-slate-400 group-hover:text-[#2563EB]"
-                      }`}
+                      className={`transition-all duration-300 ${active
+                          ? "scale-110 text-[#2563EB]"
+                          : "text-slate-400 group-hover:-rotate-6 group-hover:scale-110 group-hover:text-[#2563EB]"
+                        }`}
                     />
 
                     {label}
 
                     <span
-                      className={`absolute bottom-0 left-0 h-[2px] bg-[#06BCD4] transition-all duration-300 ${
-                        active
+                      className={`absolute bottom-0 left-0 h-[2px] bg-[#06BCD4] transition-all duration-300 ${active
                           ? "w-full"
                           : "w-0 group-hover:w-full"
-                      }`}
+                        }`}
                     />
                   </button>
                 );
@@ -981,99 +1102,102 @@ export default function RepositoryPage() {
           </nav>
 
           {/* =================================================
-              TAB CONTENT
+              TAB CONTENT (key remounts so every tab change plays its entrance)
           ================================================= */}
 
-          {activeTab === "overview" && (
-            <Overview
-              owner={owner}
-              repo={repo}
-              branch={branch}
-              repository={repository}
-              readme={readme}
-              loading={readmeLoading}
-              error={readmeError}
-            />
-          )}
+          <div key={activeTab} className="rp-fade-in">
+            {activeTab === "overview" && (
+              <Overview
+                owner={owner}
+                repo={repo}
+                branch={branch}
+                repository={repository}
+                readme={readme}
+                loading={readmeLoading}
+                error={readmeError}
+              />
+            )}
 
-          {activeTab === "code" && (
-            <CodeSection
-              owner={owner}
-              repo={repo}
-              branch={branch}
-              branches={branches}
-              changeBranch={changeBranch}
-              breadcrumbs={breadcrumbs}
-              directoryEntries={
-                directoryEntries
-              }
-              loadingPaths={loadingPaths}
-              treeError={treeError}
-              expandedPaths={expandedPaths}
-              selectedPath={selectedPath}
-              toggleFolder={toggleFolder}
-              selectFile={selectFile}
-              fileResult={fileResult}
-              fileLoading={fileLoading}
-              fileError={fileError}
-              filesOpen={filesOpen}
-              setFilesOpen={setFilesOpen}
-              onViewArchitecture={() => setActiveTab("architecture")}
-            />
-          )}
+            {activeTab === "code" && (
+              <CodeSection
+                owner={owner}
+                repo={repo}
+                branch={branch}
+                branches={branches}
+                changeBranch={changeBranch}
+                breadcrumbs={breadcrumbs}
+                directoryEntries={
+                  directoryEntries
+                }
+                loadingPaths={loadingPaths}
+                treeError={treeError}
+                expandedPaths={expandedPaths}
+                selectedPath={selectedPath}
+                toggleFolder={toggleFolder}
+                selectFile={selectFile}
+                fileResult={fileResult}
+                fileLoading={fileLoading}
+                fileError={fileError}
+                filesOpen={filesOpen}
+                setFilesOpen={setFilesOpen}
+                onViewArchitecture={() => setActiveTab("architecture")}
+              />
+            )}
 
-          {activeTab === "architecture" && (
-            <ArchitecturePanel
-              owner={owner}
-              repo={repo}
-              branch={branch}
-              branches={branches}
-              onBranchChange={changeBranch}
-              onOpenInCode={(path) => {
-                setActiveTab("code");
-                selectFile(path);
-              }}
-            />
-          )}
+            {activeTab === "architecture" && (
+              <ArchitecturePanel
+                owner={owner}
+                repo={repo}
+                branch={branch}
+                branches={branches}
+                onBranchChange={changeBranch}
+                onOpenInCode={(path) => {
+                  setActiveTab("code");
+                  selectFile(path);
+                }}
+              />
+            )}
 
-          {activeTab === "activity" && (
-            <ActivityPanel
-              owner={owner}
-              repo={repo}
-              repository={repository}
-              branch={branch}
-              branches={branches}
-            />
-          )}
+            {activeTab === "activity" && (
+              <ActivityPanel
+                owner={owner}
+                repo={repo}
+                repository={repository}
+                branch={branch}
+                branches={branches}
+              />
+            )}
 
-          {activeTab === "analysis" && (
-            <AnalysisPanel
-              owner={owner}
-              repo={repo}
-              branch={branch}
-              branches={branches}
-              repository={repository}
-              readme={readme}
-              directoryEntries={directoryEntries}
-              onViewArchitecture={() => setActiveTab("architecture")}
-              onViewCode={(path) => {
-                setActiveTab("code");
-                if (path) handleSelectFile(path);
-              }}
-            />
-          )}
+            {activeTab === "analysis" && (
+              <AnalysisPanel
+                owner={owner}
+                repo={repo}
+                branch={branch}
+                branches={branches}
+                repository={repository}
+                readme={readme}
+                directoryEntries={directoryEntries}
+                onViewArchitecture={() => setActiveTab("architecture")}
+                onViewCode={(path) => {
+                  setActiveTab("code");
+                  // Fixed: this previously called an undefined handleSelectFile.
+                  if (path) selectFile(path);
+                }}
+              />
+            )}
 
-          {activeTab === "chat" && (
-            <ChatPanel
-              owner={owner}
-              repo={repo}
-              branch={branch}
-              onViewCode={(path) => {
-                setActiveTab("code");
-                if (path) selectFile(path);
-              }}
-            />
-          )}
+            {activeTab === "chat" && (
+              <ChatPanel
+                owner={owner}
+                repo={repo}
+                branch={branch}
+                onViewCode={(path) => {
+                  setActiveTab("code");
+                  if (path) selectFile(path);
+                }}
+              />
+            )}
+          </div>
         </div>
       </main>
     </SiteLayout>
@@ -1089,14 +1213,22 @@ function RepositoryStat({
   label,
   value,
   iconClass = "text-blue-600",
+  index = 0,
 }) {
+  const [ref, inView] = useInView();
+  const isNumber = typeof value === "number";
+
   return (
-    <div className="group/stat flex items-center gap-3 rounded-xl px-3 py-3 transition-all duration-200 hover:bg-slate-50">
+    <div
+      ref={ref}
+      style={{ transitionDelay: inView ? `${500 + index * 90}ms` : "0ms" }}
+      className={`group/stat flex items-center gap-3 rounded-xl px-3 py-3 transition-all duration-700 ease-out hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-sm motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0"}`}
+    >
       {Icon && (
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-50 transition-all duration-200 group-hover/stat:bg-blue-50">
           <Icon
             size={16}
-            className={`transition-transform duration-200 group-hover/stat:scale-110 ${iconClass}`}
+            className={`transition-transform duration-300 group-hover/stat:rotate-12 group-hover/stat:scale-125 ${iconClass}`}
           />
         </div>
       )}
@@ -1106,11 +1238,11 @@ function RepositoryStat({
           {label}
         </p>
 
-        <p className="mt-0.5 truncate text-sm font-bold text-slate-800">
+        <p className="mt-0.5 truncate text-sm font-bold tabular-nums text-slate-800">
           {value === null || value === undefined
             ? "—"
-            : typeof value === "number"
-              ? value.toLocaleString()
+            : isNumber
+              ? <CountUp value={value} start={inView} />
               : value}
         </p>
       </div>
@@ -1156,43 +1288,45 @@ function Overview({
     <div className="mt-6 space-y-5">
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {stats.map(([label, value]) => (
-          <div
-            key={label}
-            className="group rounded-[20px] border border-slate-200 bg-white p-5 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-blue-200 hover:shadow-[0_10px_28px_rgba(37,99,235,0.08)]"
-          >
-            <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400 transition-colors group-hover:text-blue-600">
-              {label}
-            </p>
+        {stats.map(([label, value], index) => (
+          <Reveal key={label} delay={index * 90} className="h-full">
+            <div className="group relative h-full overflow-hidden rounded-[20px] border border-slate-200 bg-white p-5 shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-blue-200 hover:shadow-[0_10px_28px_rgba(37,99,235,0.1)]">
+              <span aria-hidden="true" className="absolute inset-x-0 top-0 h-0.5 origin-left scale-x-0 bg-gradient-to-r from-[#2563EB] to-[#06BCD4] transition-transform duration-500 group-hover:scale-x-100" />
+              <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400 transition-colors group-hover:text-blue-600">
+                {label}
+              </p>
 
-            <p className="mt-2 truncate text-lg font-extrabold text-slate-950">
-              {value}
-            </p>
-          </div>
+              <p className="mt-2 truncate text-lg font-extrabold tabular-nums text-slate-950">
+                {value}
+              </p>
+            </div>
+          </Reveal>
         ))}
       </div>
 
-      <section className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm">
-        <div className="border-b border-slate-100 px-5 py-4 sm:px-6">
-          <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">
-            Documentation
-          </p>
+      <Reveal delay={150}>
+        <section className="overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)]">
+          <div className="border-b border-slate-100 px-5 py-4 sm:px-6">
+            <p className="text-xs font-bold uppercase tracking-[0.16em] text-blue-700">
+              Documentation
+            </p>
 
-          <h2 className="mt-1 text-lg font-extrabold text-slate-950">
-            README
-          </h2>
-        </div>
+            <h2 className="mt-1 text-lg font-extrabold text-slate-950">
+              README
+            </h2>
+          </div>
 
-        <ReadmeViewer
-          result={readme}
-          loading={loading}
-          error={error}
-          owner={owner}
-          repo={repo}
-          branch={branch}
-          commitSha={repository?.commitSha || repository?.default_branch || branch}
-        />
-      </section>
+          <ReadmeViewer
+            result={readme}
+            loading={loading}
+            error={error}
+            owner={owner}
+            repo={repo}
+            branch={branch}
+            commitSha={repository?.commitSha || repository?.default_branch || branch}
+          />
+        </section>
+      </Reveal>
     </div>
   );
 }
@@ -1274,9 +1408,9 @@ function CodeSection(props) {
 
   const downloadFileUrl = selectedPath
     ? repositoryDownloadUrl(owner, repo, "file", {
-        path: selectedPath,
-        branch,
-      })
+      path: selectedPath,
+      branch,
+    })
     : null;
 
   const showCode = viewMode === "code" || viewMode === "split";
@@ -1292,7 +1426,8 @@ function CodeSection(props) {
               {breadcrumbs.map((item, index) => (
                 <span
                   key={`${item}-${index}`}
-                  className={index === breadcrumbs.length - 1 ? "font-bold text-slate-800" : "text-slate-500"}
+                  style={stagger(index, 40, 8)}
+                  className={`rp-slide-in ${index === breadcrumbs.length - 1 ? "font-bold text-slate-800" : "text-slate-500"}`}
                 >
                   {index > 0 && <span className="mx-1.5 text-slate-300">/</span>}
                   {item}
@@ -1309,13 +1444,13 @@ function CodeSection(props) {
             type="button"
             onClick={() => setFilesOpen((open) => !open)}
             aria-expanded={filesOpen}
-            className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95 sm:flex-none lg:hidden"
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95 sm:flex-none lg:hidden"
           >
             <FolderOpen size={16} />
             {filesOpen ? "Hide files" : "Files"}
           </button>
 
-          <label className="inline-flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-200 sm:flex-none">
+          <label className="inline-flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 shadow-sm transition-all duration-200 hover:border-blue-200 focus-within:border-blue-400 focus-within:shadow-[0_0_0_4px_rgba(37,99,235,.08)] sm:flex-none">
             <GitBranch size={16} className="text-blue-700" />
             <span className="hidden sm:inline">Branch</span>
             <select
@@ -1335,13 +1470,13 @@ function CodeSection(props) {
 
       {/* Code / Preview / Split and download toolbar */}
       {fileResult && !fileLoading && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+        <div className="rp-pop mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => changeViewMode("code")}
               aria-pressed={viewMode === "code"}
-              className={`rounded-lg px-3 py-1.5 text-sm font-bold transition ${viewMode === "code" ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+              className={`rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "code" ? "bg-slate-900 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
             >
               Code
             </button>
@@ -1352,7 +1487,7 @@ function CodeSection(props) {
                   type="button"
                   onClick={() => changeViewMode("preview")}
                   aria-pressed={viewMode === "preview"}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition ${viewMode === "preview" ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                  className={`rp-pop rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "preview" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
                 >
                   Preview
                 </button>
@@ -1361,7 +1496,8 @@ function CodeSection(props) {
                   type="button"
                   onClick={() => changeViewMode("split")}
                   aria-pressed={viewMode === "split"}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition ${viewMode === "split" ? "bg-blue-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                  className={`rp-pop rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "split" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
+                  style={{ animationDelay: "60ms" }}
                 >
                   Split
                 </button>
@@ -1372,19 +1508,19 @@ function CodeSection(props) {
           {downloadFileUrl && (
             <a
               href={downloadFileUrl}
-              className="inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-600 transition hover:bg-blue-50 hover:text-blue-700"
+              className="group inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-600 transition-all duration-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95"
             >
-              <Download size={15} /> Download
+              <Download size={15} className="transition-transform duration-200 group-hover:translate-y-0.5" /> Download
             </a>
           )}
         </div>
       )}
 
       {/* Fixed-height IDE workspace. All panes scroll internally. */}
-      <div className="flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-slate-200 bg-white shadow-[0_18px_45px_rgba(15,23,42,0.12)] sm:rounded-[24px] lg:grid lg:h-[72vh] lg:min-h-[520px] lg:max-h-[760px] lg:grid-cols-[300px_minmax(0,1fr)] lg:items-stretch">
+      <div className="rp-fade-in flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-slate-200 bg-white shadow-[0_18px_45px_rgba(15,23,42,0.12)] sm:rounded-[24px] lg:grid lg:h-[72vh] lg:min-h-[520px] lg:max-h-[760px] lg:grid-cols-[300px_minmax(0,1fr)] lg:items-stretch">
         {/* File explorer: dark background continues to the bottom of the pane. */}
         <aside
-          className={`${filesOpen ? "flex" : "hidden"} h-[34vh] min-h-[220px] max-h-[320px] min-w-0 flex-col overflow-hidden border-b border-slate-700 bg-[#161b22] lg:flex lg:h-full lg:min-h-0 lg:max-h-none lg:border-b-0 lg:border-r`}
+          className={`${filesOpen ? "flex rp-slide-in" : "hidden"} h-[34vh] min-h-[220px] max-h-[320px] min-w-0 flex-col overflow-hidden border-b border-slate-700 bg-[#161b22] lg:flex lg:h-full lg:min-h-0 lg:max-h-none lg:border-b-0 lg:border-r`}
         >
           <div className="flex shrink-0 items-center justify-between border-b border-white/5 px-4 py-3">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
@@ -1416,49 +1552,51 @@ function CodeSection(props) {
           </div>
         </aside>
 
-        {/* Right workspace column */}
+        {/* Right workspace column. key replays a quick fade whenever the file changes. */}
         <div className="h-[62svh] min-h-[360px] max-h-[620px] min-w-0 overflow-hidden bg-white sm:h-[72vh] sm:min-h-[520px] sm:max-h-[760px] lg:h-full lg:min-h-0 lg:max-h-none">
-          {viewMode === "split" && showCode && showPreview ? (
-            <div className="grid h-full min-h-0 min-w-0 grid-cols-1 overflow-hidden lg:grid-cols-2">
-              <div className="h-[50%] min-h-0 min-w-0 overflow-hidden lg:h-full">
-                <CodeViewer
-                  fileResult={fileResult}
-                  loading={fileLoading}
-                  error={fileError}
-                  fillHeight
-                />
-              </div>
+          <div key={`${selectedPath}:${viewMode}`} className="rp-pop h-full">
+            {viewMode === "split" && showCode && showPreview ? (
+              <div className="grid h-full min-h-0 min-w-0 grid-cols-1 overflow-hidden lg:grid-cols-2">
+                <div className="h-[50%] min-h-0 min-w-0 overflow-hidden lg:h-full">
+                  <CodeViewer
+                    fileResult={fileResult}
+                    loading={fileLoading}
+                    error={fileError}
+                    fillHeight
+                  />
+                </div>
 
-              <div className="h-[50%] min-h-0 min-w-0 overflow-hidden border-t border-slate-200 lg:h-full lg:border-l lg:border-t-0">
-                <LivePreview
-                  fileResult={fileResult}
-                  owner={owner}
-                  repo={repo}
-                  branch={branch}
-                  onOpenCode={() => changeViewMode("code")}
-                  onViewArchitecture={onViewArchitecture}
-                  fillHeight
-                />
+                <div className="h-[50%] min-h-0 min-w-0 overflow-hidden border-t border-slate-200 lg:h-full lg:border-l lg:border-t-0">
+                  <LivePreview
+                    fileResult={fileResult}
+                    owner={owner}
+                    repo={repo}
+                    branch={branch}
+                    onOpenCode={() => changeViewMode("code")}
+                    onViewArchitecture={onViewArchitecture}
+                    fillHeight
+                  />
+                </div>
               </div>
-            </div>
-          ) : showPreview ? (
-            <LivePreview
-              fileResult={fileResult}
-              owner={owner}
-              repo={repo}
-              branch={branch}
-              onOpenCode={() => changeViewMode("code")}
-              onViewArchitecture={onViewArchitecture}
-              fillHeight
-            />
-          ) : (
-            <CodeViewer
-              fileResult={fileResult}
-              loading={fileLoading}
-              error={fileError}
-              fillHeight
-            />
-          )}
+            ) : showPreview ? (
+              <LivePreview
+                fileResult={fileResult}
+                owner={owner}
+                repo={repo}
+                branch={branch}
+                onOpenCode={() => changeViewMode("code")}
+                onViewArchitecture={onViewArchitecture}
+                fillHeight
+              />
+            ) : (
+              <CodeViewer
+                fileResult={fileResult}
+                loading={fileLoading}
+                error={fileError}
+                fillHeight
+              />
+            )}
+          </div>
         </div>
       </div>
     </section>
@@ -1574,7 +1712,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
         classes: "border-rose-100 bg-rose-50 text-rose-700",
       };
     } else if (SYNC_ACTIVE_STATUSES.has(activitySyncStatus)) {
-      activityChip = { text: "Checking for new activity", classes: "border-blue-100 bg-blue-50 text-blue-700" };
+      activityChip = { text: "Checking for new activity", classes: "border-blue-100 bg-blue-50 text-blue-700", pulse: true };
     } else if (activitySync?.lastSuccessfulSyncAt && !activityIsStale) {
       if (!activity.commits?.length && activity.summary?.totalCommits === 0) {
         activityChip = { text: "No repository activity found", classes: "border-slate-200 bg-slate-50 text-slate-600" };
@@ -1593,32 +1731,38 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
 
   return (
     <section className="mt-6 space-y-6">
-      <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+      <div className="relative overflow-hidden rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)] sm:p-6">
+        <div aria-hidden="true" className="rp-float pointer-events-none absolute -right-20 -top-24 h-52 w-52 rounded-full bg-blue-100/60 blur-3xl" />
+        <div className="relative flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
           <div>
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50"><CalendarDays className="text-blue-700" size={21} /></div>
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 transition-transform duration-300 hover:rotate-6 hover:scale-110"><CalendarDays className="text-blue-700" size={21} /></div>
             <h2 className="mt-4 text-2xl font-extrabold text-slate-950">Repository activity</h2>
             <p className="mt-1 text-sm leading-6 text-slate-600">Commit history from GitHub for {repository.fullName || `${owner}/${repo}`}.</p>
           </div>
-          {activityChip ? <span className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${activityChip.classes}`}>{activityChip.text}</span> : null}
+          {activityChip ? (
+            <span className={`rp-pop inline-flex items-center gap-1.5 self-start rounded-full border px-3 py-1.5 text-xs font-semibold ${activityChip.classes}`}>
+              {activityChip.pulse ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" /> : null}
+              {activityChip.text}
+            </span>
+          ) : null}
         </div>
 
-        <form onSubmit={applyFilters} className="mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-end">
+        <form onSubmit={applyFilters} className="relative mt-6 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-end">
           <label className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Branch
-            <select value={form.branch} onChange={(event) => setForm({ ...form, branch: event.target.value })} className="mt-1.5 h-10 w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
+            <select value={form.branch} onChange={(event) => setForm({ ...form, branch: event.target.value })} className="mt-1.5 h-10 w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition-all duration-200 hover:border-blue-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
               <option value="">Default branch</option>
               {branches.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
             </select>
           </label>
           <label className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">Contributor
-            <select value={form.contributor} onChange={(event) => setForm({ ...form, contributor: event.target.value })} className="mt-1.5 h-10 w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
+            <select value={form.contributor} onChange={(event) => setForm({ ...form, contributor: event.target.value })} className="mt-1.5 h-10 w-full min-w-48 rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition-all duration-200 hover:border-blue-200 focus:border-blue-400 focus:ring-2 focus:ring-blue-100">
               <option value="">All contributors</option>
               {(activity?.contributors || []).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
             </select>
           </label>
           <div className="flex gap-2">
-            <button type="submit" className="h-10 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white transition hover:bg-blue-800">Apply</button>
-            <button type="button" onClick={resetFilters} className="h-10 rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-50">Reset</button>
+            <button type="submit" className="h-10 rounded-xl bg-blue-700 px-4 text-sm font-bold text-white transition-all duration-200 hover:-translate-y-0.5 hover:bg-blue-800 hover:shadow-md active:scale-95">Apply</button>
+            <button type="button" onClick={resetFilters} className="h-10 rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-600 transition-all duration-200 hover:-translate-y-0.5 hover:bg-slate-50 active:scale-95">Reset</button>
           </div>
         </form>
       </div>
@@ -1627,23 +1771,72 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
       {error ? <ErrorState title="Activity unavailable" message={error} onRetry={() => setReloadKey((key) => key + 1)} /> : null}
 
       {activity && !error ? <>
-        <p className="rounded-2xl border border-blue-100 bg-blue-50/60 px-5 py-4 text-sm leading-6 text-slate-700">A live view of the last 12 months of commits on {filters.branch || "the default branch"}{filters.contributor ? ` by ${filters.contributor}` : ""}.</p>
-        {activity.historyTruncated ? <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">GitHub returned the first 5,000 commits for this filter. Apply a branch or contributor filter for complete totals.</p> : null}
+        <p className="rp-fade-in rounded-2xl border border-blue-100 bg-blue-50/60 px-5 py-4 text-sm leading-6 text-slate-700">A live view of the last 12 months of commits on {filters.branch || "the default branch"}{filters.contributor ? ` by ${filters.contributor}` : ""}.</p>
+        {activity.historyTruncated ? <p className="rp-fade-in rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">GitHub returned the first 5,000 commits for this filter. Apply a branch or contributor filter for complete totals.</p> : null}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <ActivityStat icon={FileCode2} label="Total commits" value={summary.totalCommits.toLocaleString()} />
-          <ActivityStat icon={CalendarDays} label="Active days" value={summary.activeDays.toLocaleString()} />
-          <ActivityStat icon={Users} label="Contributors" value={summary.contributors.toLocaleString()} />
-          <ActivityStat icon={GitBranch} label="Last commit" value={summary.lastCommit ? formatDate(summary.lastCommit) : "None"} small />
+          <ActivityStat icon={FileCode2} label="Total commits" value={summary.totalCommits} index={0} />
+          <ActivityStat icon={CalendarDays} label="Active days" value={summary.activeDays} index={1} />
+          <ActivityStat icon={Users} label="Contributors" value={summary.contributors} index={2} />
+          <ActivityStat icon={GitBranch} label="Last commit" value={summary.lastCommit ? formatDate(summary.lastCommit) : "None"} small index={3} />
         </div>
 
-        <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-2"><div><h3 className="text-lg font-extrabold text-slate-950">Contribution activity</h3><p className="mt-1 text-sm text-slate-500">{summary.totalCommits.toLocaleString()} commits across {summary.activeDays.toLocaleString()} active days.</p></div><div className="flex items-center gap-1 text-xs text-slate-500"><span>Less</span>{[0, 1, 2, 3, 4].map((level) => <span key={level} className={`h-3 w-3 rounded-sm ${heatmapClass(level)}`} />)}<span>More</span></div></div>
-          <div className="mt-5 overflow-x-auto pb-1"><div className="grid min-w-[720px] w-full grid-flow-col grid-rows-7 auto-cols-fr gap-1.5" aria-label="GitHub-style commit heatmap">{heatmap.map((cell) => <span key={cell.date} title={cell.count === null ? "Outside selected range" : `${cell.count} commit${cell.count === 1 ? "" : "s"} on ${formatDate(cell.date)}`} className={`aspect-square w-full rounded-[4px] ${cell.count === null ? "bg-transparent" : heatmapClass(Math.ceil((cell.count / maxDayCount) * 4))}`} />)}</div></div>
-        </div>
+        <Reveal>
+          <div className="rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)] sm:p-6">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-extrabold text-slate-950">Contribution activity</h3>
+                <p className="mt-1 text-sm text-slate-500">{summary.totalCommits.toLocaleString()} commits across {summary.activeDays.toLocaleString()} active days.</p>
+              </div>
+              <div className="flex items-center gap-1 text-xs text-slate-500">
+                <span>Less</span>
+                {[0, 1, 2, 3, 4].map((level) => <span key={level} className={`h-3 w-3 rounded-sm ${heatmapClass(level)}`} />)}
+                <span>More</span>
+              </div>
+            </div>
+            <div className="mt-5 overflow-x-auto pb-1">
+              <div className="grid min-w-[720px] w-full grid-flow-col grid-rows-7 auto-cols-fr gap-1.5" aria-label="GitHub-style commit heatmap">
+                {heatmap.map((cell, index) => (
+                  <span
+                    key={cell.date}
+                    title={cell.count === null ? "Outside selected range" : `${cell.count} commit${cell.count === 1 ? "" : "s"} on ${formatDate(cell.date)}`}
+                    style={cell.count === null ? undefined : { animationDelay: `${Math.min(Math.floor(index / 7) * 12, 700)}ms` }}
+                    className={`aspect-square w-full rounded-[4px] ${cell.count === null ? "bg-transparent" : `rp-cell-in transition-transform duration-150 hover:z-10 hover:scale-150 hover:shadow-md ${heatmapClass(Math.ceil((cell.count / maxDayCount) * 4))}`}`}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </Reveal>
 
-        {!activity.commits.length ? <EmptyState title="No commits found" message="Try a different branch or contributor." /> : <div className="flex h-[560px] flex-col overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm sm:h-[680px]"><div className="shrink-0 border-b border-slate-100 px-5 py-5 sm:px-6"><h3 className="text-lg font-extrabold text-slate-950">Commits</h3><p className="mt-1 text-sm text-slate-500">Newest first. Expand a commit to review its changed files.</p></div><div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">{Object.entries(groupedCommits).map(([date, commits]) => <div key={date} className="px-5 py-5 sm:px-6"><h4 className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">{date === "Unknown date" ? date : formatDate(date)}</h4><div className="space-y-3">{commits.map((commit) => <CommitRow key={commit.sha} commit={commit} open={expanded.has(commit.sha)} onToggle={() => toggleCommit(commit.sha)} />)}</div></div>)}</div>
-          {activity.pagination.totalPages > 1 ? <div className="flex items-center justify-between border-t border-slate-100 px-5 py-4 sm:px-6"><span className="text-sm text-slate-500">Page {activity.pagination.page} of {activity.pagination.totalPages}</span><div className="flex gap-2"><button type="button" disabled={!activity.pagination.hasPreviousPage || loading} onClick={() => setPage(filters.page - 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40">Previous</button><button type="button" disabled={!activity.pagination.hasNextPage || loading} onClick={() => setPage(filters.page + 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 disabled:cursor-not-allowed disabled:opacity-40">Next</button></div></div> : null}
-        </div>}
+        {!activity.commits.length ? <EmptyState title="No commits found" message="Try a different branch or contributor." /> : (
+          <Reveal>
+            <div className="flex h-[560px] flex-col overflow-hidden rounded-[24px] border border-slate-200 bg-white shadow-sm sm:h-[680px]">
+              <div className="shrink-0 border-b border-slate-100 px-5 py-5 sm:px-6">
+                <h3 className="text-lg font-extrabold text-slate-950">Commits</h3>
+                <p className="mt-1 text-sm text-slate-500">Newest first. Expand a commit to review its changed files.</p>
+              </div>
+              <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
+                {Object.entries(groupedCommits).map(([date, commits], groupIndex) => (
+                  <div key={date} className="rp-fade-in px-5 py-5 sm:px-6" style={stagger(groupIndex, 80, 6)}>
+                    <h4 className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">{date === "Unknown date" ? date : formatDate(date)}</h4>
+                    <div className="space-y-3">
+                      {commits.map((commit) => <CommitRow key={commit.sha} commit={commit} open={expanded.has(commit.sha)} onToggle={() => toggleCommit(commit.sha)} />)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {activity.pagination.totalPages > 1 ? (
+                <div className="flex items-center justify-between border-t border-slate-100 px-5 py-4 sm:px-6">
+                  <span className="text-sm text-slate-500">Page {activity.pagination.page} of {activity.pagination.totalPages}</span>
+                  <div className="flex gap-2">
+                    <button type="button" disabled={!activity.pagination.hasPreviousPage || loading} onClick={() => setPage(filters.page - 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 transition-all duration-200 hover:-translate-x-0.5 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-x-0 disabled:hover:border-slate-200 disabled:hover:bg-transparent disabled:hover:text-slate-700">Previous</button>
+                    <button type="button" disabled={!activity.pagination.hasNextPage || loading} onClick={() => setPage(filters.page + 1)} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 transition-all duration-200 hover:translate-x-0.5 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-x-0 disabled:hover:border-slate-200 disabled:hover:bg-transparent disabled:hover:text-slate-700">Next</button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </Reveal>
+        )}
       </> : null}
     </section>
   );
@@ -1653,8 +1846,27 @@ function heatmapClass(level) {
   return ["bg-slate-100", "bg-emerald-200", "bg-emerald-300", "bg-emerald-500", "bg-emerald-700"][Math.max(0, Math.min(4, level))];
 }
 
-function ActivityStat({ icon: Icon, label, value, small = false }) {
-  return <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"><div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700"><Icon size={18} /></span><div className="min-w-0"><p className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">{label}</p><p className={`mt-0.5 truncate font-extrabold text-slate-950 ${small ? "text-base" : "text-2xl"}`}>{value}</p></div></div></div>;
+function ActivityStat({ icon: Icon, label, value, small = false, index = 0 }) {
+  const [ref, inView] = useInView();
+  const isNumber = typeof value === "number";
+  return (
+    <div
+      ref={ref}
+      style={{ transitionDelay: inView ? `${index * 90}ms` : "0ms" }}
+      className={`group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-700 ease-out hover:-translate-y-1 hover:border-blue-200 hover:shadow-[0_10px_28px_rgba(37,99,235,0.1)] motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0"}`}
+    >
+      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-0.5 origin-left scale-x-0 bg-gradient-to-r from-[#2563EB] to-[#06BCD4] transition-transform duration-500 group-hover:scale-x-100" />
+      <div className="flex items-center gap-3">
+        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-700 transition-transform duration-300 group-hover:rotate-6 group-hover:scale-110"><Icon size={18} /></span>
+        <div className="min-w-0">
+          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-500">{label}</p>
+          <p className={`mt-0.5 truncate font-extrabold tabular-nums text-slate-950 ${small ? "text-base" : "text-2xl"}`}>
+            {isNumber ? <CountUp value={value} start={inView} /> : value}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function ActivitySkeleton() {
@@ -1662,7 +1874,44 @@ function ActivitySkeleton() {
 }
 
 function CommitRow({ commit, open, onToggle }) {
-  return <article className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"><div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><p className="break-words font-semibold text-slate-900">{commit.message}</p><div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">{commit.author.avatarUrl ? <img src={commit.author.avatarUrl} alt="" className="h-5 w-5 rounded-full" /> : null}<span>{commit.author.name}</span><span>{formatDateTime(commit.date)}</span><code className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-700">{commit.shortSha}</code></div></div><button type="button" onClick={onToggle} aria-expanded={open} className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition hover:border-blue-200 hover:text-blue-700">{open ? <>Hide details <ChevronUp size={15} /></> : <>View changes <ChevronDown size={15} /></>}</button></div><div className="mt-3 flex flex-wrap gap-3 text-xs font-semibold"><span className="text-slate-600">{commit.changedFiles} file{commit.changedFiles === 1 ? "" : "s"} changed</span><span className="inline-flex items-center gap-1 text-emerald-700"><Plus size={13} />{commit.additions}</span><span className="inline-flex items-center gap-1 text-rose-700"><Minus size={13} />{commit.deletions}</span></div>{open ? <div className="mt-4 border-t border-slate-200 pt-4"><div className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">{commit.files.length ? commit.files.map((file) => <div key={file.filename} className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-xs last:border-0"><code className="min-w-0 break-all text-slate-700">{file.filename}</code><span className="shrink-0 text-slate-500">+{file.additions} −{file.deletions}</span></div>) : <p className="px-3 py-3 text-sm text-slate-500">No changed file details are available from GitHub.</p>}</div>{commit.htmlUrl ? <a href={commit.htmlUrl} target="_blank" rel="noreferrer" className="mt-3 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 hover:text-blue-900">View commit on GitHub <ExternalLink size={14} /></a> : null}</div> : null}</article>;
+  return (
+    <article className={`group rounded-xl border bg-slate-50/60 p-4 transition-all duration-200 hover:border-blue-200 hover:bg-white hover:shadow-sm ${open ? "border-blue-200 bg-white shadow-sm" : "border-slate-200"}`}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <p className="break-words font-semibold text-slate-900">{commit.message}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+            {commit.author.avatarUrl ? <img src={commit.author.avatarUrl} alt="" className="h-5 w-5 rounded-full transition-transform duration-200 group-hover:scale-125" /> : null}
+            <span>{commit.author.name}</span>
+            <span>{formatDateTime(commit.date)}</span>
+            <code className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-700">{commit.shortSha}</code>
+          </div>
+        </div>
+        <button type="button" onClick={onToggle} aria-expanded={open} className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 transition-all duration-200 hover:border-blue-200 hover:text-blue-700 active:scale-95">
+          {open ? <>Hide details <ChevronUp size={15} /></> : <>View changes <ChevronDown size={15} /></>}
+        </button>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-3 text-xs font-semibold">
+        <span className="text-slate-600">{commit.changedFiles} file{commit.changedFiles === 1 ? "" : "s"} changed</span>
+        <span className="inline-flex items-center gap-1 text-emerald-700"><Plus size={13} />{commit.additions}</span>
+        <span className="inline-flex items-center gap-1 text-rose-700"><Minus size={13} />{commit.deletions}</span>
+      </div>
+      {open ? (
+        <div className="rp-fade-in mt-4 border-t border-slate-200 pt-4">
+          <div className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">
+            {commit.files.length ? commit.files.map((file, index) => (
+              <div key={file.filename} style={stagger(index, 30, 12)} className="rp-slide-in flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-xs transition-colors last:border-0 hover:bg-blue-50/50">
+                <code className="min-w-0 break-all text-slate-700">{file.filename}</code>
+                <span className="shrink-0 text-slate-500">+{file.additions} −{file.deletions}</span>
+              </div>
+            )) : <p className="px-3 py-3 text-sm text-slate-500">No changed file details are available from GitHub.</p>}
+          </div>
+          {commit.htmlUrl ? (
+            <a href={commit.htmlUrl} target="_blank" rel="noreferrer" className="group/link mt-3 inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 transition-colors hover:text-blue-900">
+              View commit on GitHub <ExternalLink size={14} className="transition-transform duration-200 group-hover/link:-translate-y-0.5 group-hover/link:translate-x-0.5" />
+            </a>
+          ) : null}
+        </div>
+      ) : null}
+    </article>
+  );
 }
-
-
