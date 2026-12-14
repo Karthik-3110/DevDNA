@@ -19,24 +19,41 @@ const NAV_ITEMS = [
 const FOCUS_RING =
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06bcd4] focus-visible:ring-offset-2 focus-visible:ring-offset-[#08152f]";
 
-const ANIMATION_CSS = `
-@keyframes ds-slide-in { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
-@keyframes ds-fade-in { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
-@keyframes ds-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-@keyframes ds-pulse-ring { 0% { transform: scale(1); opacity: .7; } 100% { transform: scale(2.6); opacity: 0; } }
-@keyframes ds-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-@keyframes ds-glow { 0%, 100% { opacity: .35; } 50% { opacity: .75; } }
-.ds-slide-in { animation: ds-slide-in .6s cubic-bezier(.22, 1, .36, 1) both; }
-.ds-fade-in { animation: ds-fade-in .45s cubic-bezier(.22, 1, .36, 1) both; }
-.ds-rise { animation: ds-rise .5s cubic-bezier(.22, 1, .36, 1) both; }
-.ds-pulse-ring { animation: ds-pulse-ring 2s ease-out infinite; }
-.ds-glow { animation: ds-glow 3.5s ease-in-out infinite; }
-.ds-active::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(6,188,212,.14), transparent); animation: ds-shimmer 3.2s ease-in-out infinite; pointer-events: none; }
-@media (prefers-reduced-motion: reduce) {
-  .ds-slide-in, .ds-fade-in, .ds-rise, .ds-pulse-ring, .ds-glow { animation: none !important; }
-  .ds-active::after { animation: none !important; display: none; }
+function useMounted() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setMounted(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return mounted;
 }
-`;
+
+// Transition-based entrance (Tailwind only). The delay is dropped once the
+// entrance has played so it never slows later hover transitions.
+function Enter({
+  children,
+  delay = 0,
+  from = "translate-y-2",
+  duration = "duration-500",
+  as: Tag = "div",
+  className = "",
+}) {
+  const mounted = useMounted();
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!mounted) return undefined;
+    const timer = window.setTimeout(() => setSettled(true), delay + 700);
+    return () => window.clearTimeout(timer);
+  }, [mounted, delay]);
+  return (
+    <Tag
+      style={{ transitionDelay: mounted && !settled ? `${delay}ms` : "0ms" }}
+      className={`transition-all ${duration} ease-out motion-reduce:transition-none ${mounted ? "translate-x-0 translate-y-0 opacity-100" : `${from} opacity-0`} ${className}`}
+    >
+      {children}
+    </Tag>
+  );
+}
 
 function ProfileAvatar({ src, name, className = "" }) {
   const [failed, setFailed] = useState(false);
@@ -80,20 +97,19 @@ export default function DashboardSidebar({
       ? `https://github.com/${encodeURIComponent(username)}`
       : "https://github.com");
   const profileLabel = displayName || username || "GitHub";
+  const mounted = useMounted();
 
   return (
     <>
-      <style>{ANIMATION_CSS}</style>
-
       {/* Desktop sidebar: flush with the left edge and fills the viewport below navbar. */}
       <aside
-        className={`ds-slide-in sticky top-[76px] z-20 hidden h-[calc(100svh-76px)] shrink-0 self-start flex-col overflow-hidden border-r border-[#20365b] bg-[#08152f] text-slate-200 shadow-[0_12px_34px_rgba(8,21,47,0.12)] transition-[width] duration-300 ease-out motion-reduce:transition-none lg:flex ${collapsed ? "w-[76px]" : "w-[264px]"
+        className={`${mounted ? "translate-x-0 opacity-100" : "-translate-x-6 opacity-0"} sticky top-[76px] z-20 hidden h-[calc(100svh-76px)] shrink-0 self-start flex-col overflow-hidden border-r border-[#20365b] bg-[#08152f] text-slate-200 shadow-[0_12px_34px_rgba(8,21,47,0.12)] transition-all duration-500 ease-out motion-reduce:transition-none lg:flex ${collapsed ? "w-[76px]" : "w-[264px]"
           }`}
       >
         {/* Soft ambient glow behind the nav */}
         <div
           aria-hidden="true"
-          className="ds-glow pointer-events-none absolute -left-16 top-32 h-52 w-52 rounded-full bg-[#2563EB]/25 blur-3xl"
+          className="animate-pulse [animation-duration:4s] pointer-events-none absolute -left-16 top-32 h-52 w-52 rounded-full bg-[#2563EB]/25 blur-3xl"
         />
         <div
           aria-hidden="true"
@@ -105,20 +121,20 @@ export default function DashboardSidebar({
             }`}
         >
           {!collapsed && (
-            <div className="ds-fade-in min-w-0">
+            <Enter from="-translate-x-2" className="min-w-0">
               <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#06bcd4]">
                 Workspace
               </p>
               <div className="mt-2 flex items-center gap-2">
                 <span className="relative flex h-2 w-2">
-                  <span className="ds-pulse-ring absolute inline-flex h-full w-full rounded-full bg-emerald-400" />
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400" />
                   <span className="relative h-2 w-2 rounded-full bg-emerald-400" />
                 </span>
                 <span className="truncate text-sm font-semibold text-white">
                   DevDNA
                 </span>
               </div>
-            </div>
+            </Enter>
           )}
 
           <button
@@ -138,7 +154,7 @@ export default function DashboardSidebar({
 
         <div className={`relative px-3 pt-5 ${collapsed ? "px-2" : ""}`}>
           {!collapsed && (
-            <p className="ds-fade-in mb-3 px-3 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-blue-200/50">
+            <p className="mb-3 px-3 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-blue-200/50">
               Navigation
             </p>
           )}
@@ -148,89 +164,90 @@ export default function DashboardSidebar({
               const active = activeSection === id;
 
               return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onChange(id)}
-                  aria-current={active ? "page" : undefined}
-                  title={collapsed ? label : undefined}
-                  style={{ animationDelay: `${150 + index * 70}ms` }}
-                  className={`ds-rise group relative flex w-full items-center overflow-hidden rounded-xl text-left text-sm font-semibold transition-all duration-200 active:scale-[0.97] ${collapsed ? "justify-center px-0 py-3.5" : "gap-3 px-3.5 py-3"
-                    } ${active
-                      ? "ds-active bg-[#102e5b] text-white shadow-[0_6px_18px_rgba(6,188,212,0.08)]"
-                      : `text-blue-100/65 hover:bg-white/[0.06] hover:text-white ${collapsed ? "" : "hover:translate-x-1"}`
-                    } ${FOCUS_RING}`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`absolute bottom-2 left-0 top-2 w-[3px] origin-center rounded-full bg-[#06bcd4] transition-transform duration-300 ease-out ${active ? "scale-y-100" : "scale-y-0 group-hover:scale-y-50"
-                      }`}
-                  />
-                  <Icon
-                    size={18}
-                    aria-hidden="true"
-                    className={`shrink-0 transition-all duration-300 ${active
-                      ? "scale-110 text-[#06bcd4]"
-                      : "text-blue-200/65 group-hover:scale-110 group-hover:-rotate-6 group-hover:text-[#06bcd4]"
-                      }`}
-                  />
-                  {!collapsed && <span className="ds-fade-in whitespace-nowrap">{label}</span>}
-                  {!collapsed && active && (
-                    <span className="relative ml-auto flex h-1.5 w-1.5">
-                      <span className="ds-pulse-ring absolute inline-flex h-full w-full rounded-full bg-[#06bcd4]" />
-                      <span className="relative h-1.5 w-1.5 rounded-full bg-[#06bcd4]" />
-                    </span>
-                  )}
-                </button>
+                <Enter key={id} delay={150 + index * 70} from="-translate-x-3">
+                  <button
+                    type="button"
+                    onClick={() => onChange(id)}
+                    aria-current={active ? "page" : undefined}
+                    title={collapsed ? label : undefined}
+                    className={`group relative flex w-full items-center overflow-hidden rounded-xl text-left text-sm font-semibold transition-all duration-200 active:scale-[0.97] ${collapsed ? "justify-center px-0 py-3.5" : "gap-3 px-3.5 py-3"
+                      } ${active
+                        ? "bg-[#102e5b] text-white shadow-[0_6px_18px_rgba(6,188,212,0.08)] after:pointer-events-none after:absolute after:inset-0 after:animate-pulse after:bg-gradient-to-r after:from-transparent after:via-[#06bcd4]/10 after:to-transparent"
+                        : `text-blue-100/65 hover:bg-white/[0.06] hover:text-white ${collapsed ? "" : "hover:translate-x-1"}`
+                      } ${FOCUS_RING}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`absolute bottom-2 left-0 top-2 w-[3px] origin-center rounded-full bg-[#06bcd4] transition-transform duration-300 ease-out ${active ? "scale-y-100" : "scale-y-0 group-hover:scale-y-50"
+                        }`}
+                    />
+                    <Icon
+                      size={18}
+                      aria-hidden="true"
+                      className={`shrink-0 transition-all duration-300 ${active
+                        ? "scale-110 text-[#06bcd4]"
+                        : "text-blue-200/65 group-hover:scale-110 group-hover:-rotate-6 group-hover:text-[#06bcd4]"
+                        }`}
+                    />
+                    {!collapsed && <span className="whitespace-nowrap">{label}</span>}
+                    {!collapsed && active && (
+                      <span className="relative ml-auto flex h-1.5 w-1.5">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#06bcd4]" />
+                        <span className="relative h-1.5 w-1.5 rounded-full bg-[#06bcd4]" />
+                      </span>
+                    )}
+                  </button>
+                </Enter>
               );
             })}
           </nav>
         </div>
 
         <div className="relative mt-auto border-t border-white/10 p-3">
-          <a
-            href={githubTarget}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`Open ${profileLabel}'s GitHub profile`}
-            title={collapsed ? `${profileLabel} on GitHub` : undefined}
-            style={{ animationDelay: "480ms" }}
-            className={`ds-rise group flex w-full items-center rounded-xl text-left transition-all duration-200 hover:bg-white/[0.06] active:scale-[0.97] ${collapsed ? "justify-center px-0 py-2.5" : "gap-3 px-2.5 py-2.5"
-              } ${FOCUS_RING}`}
-          >
-            <span className="relative shrink-0">
-              <span
-                aria-hidden="true"
-                className="absolute -inset-0.5 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#06bcd4] opacity-0 blur-[3px] transition-opacity duration-300 group-hover:opacity-80"
-              />
-              <ProfileAvatar
-                src={avatarUrl}
-                name={profileLabel}
-                className="relative h-10 w-10 rounded-xl transition-transform duration-300 group-hover:scale-105"
-              />
-            </span>
-            {!collapsed && (
-              <span className="ds-fade-in min-w-0 flex-1">
-                <span className="block truncate text-sm font-semibold text-white">
-                  GitHub profile
-                </span>
-                <span className="mt-0.5 block truncate text-[11px] text-blue-100/55">
-                  {username ? `@${username}` : "View profile"}
-                </span>
+          <Enter delay={480}>
+            <a
+              href={githubTarget}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open ${profileLabel}'s GitHub profile`}
+              title={collapsed ? `${profileLabel} on GitHub` : undefined}
+              className={`group flex w-full items-center rounded-xl text-left transition-all duration-200 hover:bg-white/[0.06] active:scale-[0.97] ${collapsed ? "justify-center px-0 py-2.5" : "gap-3 px-2.5 py-2.5"
+                } ${FOCUS_RING}`}
+            >
+              <span className="relative shrink-0">
+                <span
+                  aria-hidden="true"
+                  className="absolute -inset-0.5 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#06bcd4] opacity-0 blur-[3px] transition-opacity duration-300 group-hover:opacity-80"
+                />
+                <ProfileAvatar
+                  src={avatarUrl}
+                  name={profileLabel}
+                  className="relative h-10 w-10 rounded-xl transition-transform duration-300 group-hover:scale-105"
+                />
               </span>
-            )}
-            {!collapsed && (
-              <ChevronRight
-                size={16}
-                className="shrink-0 text-blue-200/45 transition-all duration-200 group-hover:translate-x-1 group-hover:text-[#06bcd4]"
-              />
-            )}
-          </a>
+              {!collapsed && (
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-semibold text-white">
+                    GitHub profile
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11px] text-blue-100/55">
+                    {username ? `@${username}` : "View profile"}
+                  </span>
+                </span>
+              )}
+              {!collapsed && (
+                <ChevronRight
+                  size={16}
+                  className="shrink-0 text-blue-200/45 transition-all duration-200 group-hover:translate-x-1 group-hover:text-[#06bcd4]"
+                />
+              )}
+            </a>
+          </Enter>
         </div>
       </aside>
 
       {/* Mobile navigation */}
-      <div className="ds-rise w-full px-3 py-3 lg:hidden">
+      <div className={`w-full px-3 py-3 transition-all duration-700 ease-out lg:hidden ${mounted ? "translate-y-0 opacity-100" : "translate-y-3 opacity-0"}`}>
         <div className="flex w-full items-center gap-2">
           <nav
             className="grid min-w-0 flex-1 grid-cols-4 gap-1 rounded-xl border border-[#d9e5f2] bg-white p-1.5 shadow-sm"

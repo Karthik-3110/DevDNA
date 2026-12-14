@@ -83,35 +83,12 @@ const tabs = [
    ANIMATION HELPERS
    ========================================================= */
 
-const ANIMATION_CSS = `
-@keyframes rp-fade-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-@keyframes rp-slide-in { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
-@keyframes rp-pop { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
-@keyframes rp-cell-in { from { opacity: 0; transform: scale(.3); } to { opacity: 1; transform: none; } }
-@keyframes rp-float { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(-14px, 12px, 0); } }
-@keyframes rp-bar { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
-@keyframes rp-sweep { from { transform: translateX(-120%) skewX(-18deg); } to { transform: translateX(380%) skewX(-18deg); } }
-.rp-fade-in { animation: rp-fade-in .6s cubic-bezier(.22, 1, .36, 1) both; }
-.rp-slide-in { animation: rp-slide-in .5s cubic-bezier(.22, 1, .36, 1) both; }
-.rp-pop { animation: rp-pop .3s cubic-bezier(.22, 1, .36, 1) both; }
-.rp-cell-in { animation: rp-cell-in .45s cubic-bezier(.22, 1, .36, 1) both; }
-.rp-float { animation: rp-float 9s ease-in-out infinite; }
-.rp-bar { background-size: 200% 100%; animation: rp-bar 5s linear infinite; }
-.rp-sweep { position: relative; overflow: hidden; }
-.rp-sweep::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 26%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); transform: translateX(-120%) skewX(-18deg); pointer-events: none; }
-.rp-sweep:hover::before { animation: rp-sweep 1s ease-out; }
-@media (prefers-reduced-motion: reduce) {
-  .rp-fade-in, .rp-slide-in, .rp-pop, .rp-cell-in, .rp-float, .rp-bar { animation: none !important; }
-  .rp-sweep:hover::before { animation: none !important; display: none; }
-}
-`;
-
 const prefersReducedMotion = () =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-function useInView(threshold = 0.12) {
+function useInView() {
   const ref = useRef(null);
   const [inView, setInView] = useState(false);
   useEffect(() => {
@@ -128,25 +105,66 @@ function useInView(threshold = 0.12) {
           observer.disconnect();
         }
       },
-      { threshold }
+      { threshold: 0, rootMargin: "0px 0px -6% 0px" }
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [threshold]);
+  }, []);
   return [ref, inView];
+}
+
+function useMounted() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => setMounted(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return mounted;
+}
+
+// Tracks whether an element's entrance has finished, so its stagger delay
+// never slows later hover transitions.
+function useEntrance(delay = 0, trigger = "view") {
+  const [ref, inView] = useInView();
+  const mounted = useMounted();
+  const on = trigger === "view" ? inView : mounted;
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!on) return undefined;
+    const timer = window.setTimeout(() => setSettled(true), delay + 800);
+    return () => window.clearTimeout(timer);
+  }, [on, delay]);
+  return { ref, on, style: { transitionDelay: on && !settled ? `${delay}ms` : "0ms" } };
+}
+
+// Transition-based entrance (Tailwind only): plays on mount or when scrolled into view.
+function Enter({
+  children,
+  delay = 0,
+  trigger = "mount",
+  as: Tag = "div",
+  from = "translate-y-4",
+  duration = "duration-700",
+  className = "",
+}) {
+  const { ref, on, style } = useEntrance(delay, trigger);
+  return (
+    <Tag
+      ref={ref}
+      style={style}
+      className={`transition-all ${duration} ease-out motion-reduce:transition-none ${on ? "translate-x-0 translate-y-0 scale-100 opacity-100" : `${from} opacity-0`} ${className}`}
+    >
+      {children}
+    </Tag>
+  );
 }
 
 // Fades and slides content in once it scrolls into view.
 function Reveal({ children, delay = 0, className = "" }) {
-  const [ref, inView] = useInView();
   return (
-    <div
-      ref={ref}
-      style={{ transitionDelay: inView ? `${delay}ms` : "0ms" }}
-      className={`transition-all duration-700 ease-out motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0"} ${className}`}
-    >
+    <Enter trigger="view" delay={delay} from="translate-y-5" className={className}>
       {children}
-    </div>
+    </Enter>
   );
 }
 
@@ -187,7 +205,7 @@ function CountUp({ value, start = true, duration = 1000 }) {
 }
 
 // Staggered entrance for items in a list or grid (capped so long lists stay snappy).
-const stagger = (index, step = 60, max = 10) => ({ animationDelay: `${Math.min(index, max) * step}ms` });
+const stagger = (index, step = 60, max = 10) => Math.min(index, max) * step;
 
 const formatDate = (value) => {
   if (!value) return "Unknown";
@@ -824,14 +842,13 @@ export default function RepositoryPage() {
   if (error || !repository) {
     return (
       <SiteLayout showFooter={false}>
-        <style>{ANIMATION_CSS}</style>
         <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
           <div className="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
             <Link
               to={`/dashboard?user=${encodeURIComponent(
                 owner
               )}`}
-              className="group rp-slide-in inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
+              className="group inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
             >
               <ArrowLeft
                 size={16}
@@ -841,7 +858,7 @@ export default function RepositoryPage() {
               Back to dashboard
             </Link>
 
-            <div className="rp-fade-in mt-5">
+            <Enter className="mt-5">
               <ErrorState
                 title="Repository unavailable"
                 message={
@@ -849,7 +866,7 @@ export default function RepositoryPage() {
                   "Repository not found."
                 }
               />
-            </div>
+            </Enter>
           </div>
         </main>
       </SiteLayout>
@@ -896,7 +913,6 @@ export default function RepositoryPage() {
 
   return (
     <SiteLayout showFooter={false}>
-      <style>{ANIMATION_CSS}</style>
       <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
         <div className="mx-auto max-w-7xl px-3 py-5 sm:px-6 sm:py-8 lg:px-8">
 
@@ -904,158 +920,161 @@ export default function RepositoryPage() {
               BACK BUTTON
           ================================================= */}
 
-          <Link
-            to={`/dashboard?user=${encodeURIComponent(owner)}&section=repositories`}
-            className="group rp-slide-in inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
-          >
-            <ArrowLeft
-              size={16}
-              className="transition-transform duration-200 group-hover:-translate-x-1"
-            />
+          <Enter from="-translate-x-3" className="w-fit">
+            <Link
+              to={`/dashboard?user=${encodeURIComponent(owner)}&section=repositories`}
+              className="group inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-semibold text-blue-700 transition-all duration-200 hover:bg-blue-50 hover:text-blue-900"
+            >
+              <ArrowLeft
+                size={16}
+                className="transition-transform duration-200 group-hover:-translate-x-1"
+              />
 
-            Back to repositories
-          </Link>
+              Back to repositories
+            </Link>
+          </Enter>
 
           {/* =================================================
               REPOSITORY HERO
           ================================================= */}
 
-          <header className="rp-fade-in relative mt-4 overflow-hidden rounded-xl border border-[#dbe9f8] bg-white transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)]" style={{ animationDelay: "80ms" }}>
-            {/* Animated accent line + drifting glow */}
-            <span aria-hidden="true" className="rp-bar pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-[#2563EB] via-[#06BCD4] to-[#2563EB]" />
-            <div aria-hidden="true" className="rp-float pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-[#dff6fc] opacity-70 blur-3xl" />
+          <Enter delay={80} className="mt-4">
+            <header className="relative overflow-hidden rounded-xl border border-[#dbe9f8] bg-white transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)]">
+              {/* Animated accent line + drifting glow */}
+              <span aria-hidden="true" className="animate-pulse [animation-duration:3s] pointer-events-none absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-[#2563EB] via-[#06BCD4] to-[#2563EB]" />
+              <div aria-hidden="true" className="animate-pulse [animation-duration:6s] pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-[#dff6fc] opacity-70 blur-3xl" />
 
-            {repository.cacheStale && overallStatus !== "up_to_date" ? <p className="rp-pop relative mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{cacheNotice}</p> : null}
+              {repository.cacheStale && overallStatus !== "up_to_date" ? <p className="relative mx-6 mt-5 inline-flex rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">{cacheNotice}</p> : null}
 
-            <div className="relative p-4 sm:p-7">
+              <div className="relative p-4 sm:p-7">
 
-              <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
+                <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
 
-                {/* Repository info */}
-                <div className="min-w-0">
+                  {/* Repository info */}
+                  <div className="min-w-0">
 
-                  <div className="rp-fade-in flex flex-wrap items-center gap-2" style={{ animationDelay: "160ms" }}>
-                    <span className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.12em] text-blue-700">
-                      {repository.owner}
-                    </span>
+                    <Enter delay={160} className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full border border-blue-100 bg-blue-50 px-2.5 py-1 text-[11px] font-bold uppercase tracking-[0.12em] text-blue-700">
+                        {repository.owner}
+                      </span>
 
-                    <span className="text-slate-300">
-                      /
-                    </span>
+                      <span className="text-slate-300">
+                        /
+                      </span>
 
-                    <span className="text-sm font-medium text-slate-500">
-                      repository
-                    </span>
+                      <span className="text-sm font-medium text-slate-500">
+                        repository
+                      </span>
+                    </Enter>
+
+                    <Enter as="h1" delay={230} className="mt-3 break-words text-2xl font-extrabold tracking-tight text-slate-950 sm:text-4xl">
+                      {repository.name}
+                    </Enter>
+
+                    <Enter delay={300} className="mt-3 flex flex-wrap items-center gap-2">
+                      <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${repository.snapshotStatus === "ready" ? "border-emerald-100 bg-emerald-50 text-emerald-700" : repository.snapshotStatus === "failed" ? "border-rose-100 bg-rose-50 text-rose-700" : "border-blue-100 bg-blue-50 text-blue-700"}`}>
+                        {repository.snapshotStatus === "ready" ? "Source snapshot cached" : repository.snapshotStatus === "failed" ? "Source snapshot failed" : "Source snapshot syncing"}
+                      </span>
+
+                      <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors duration-500 ${syncStatusClasses(badgeClassStatus)}`}>
+                        <span className="relative flex h-1.5 w-1.5">
+                          {isSyncActive && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-current opacity-60" />}
+                          <span className={`relative h-1.5 w-1.5 rounded-full bg-current ${isSyncActive ? "animate-pulse" : ""}`} />
+                        </span>
+                        {badgeText}
+                      </span>
+
+                      {lastSyncedAt ? (
+                        <span className="text-xs font-medium text-slate-500">
+                          Last synced {formatDateTime(lastSyncedAt)}
+                        </span>
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={handleRefresh}
+                        disabled={isSyncActive}
+                        title="Queue a synchronization check for this repository"
+                        className="group/refresh inline-flex items-center gap-1.5 rounded-lg border border-[#dbe9f8] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#08152F] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-sm active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
+                      >
+                        <RefreshCw size={13} className={isSyncActive ? "animate-spin" : "transition-transform duration-500 group-hover/refresh:rotate-180"} />
+                        {isSyncActive ? "Refreshing…" : "Refresh"}
+                      </button>
+                    </Enter>
+
+                    <Enter as="p" delay={370} className="mt-3 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base">
+                      {repository.description ||
+                        "No description provided for this repository."}
+                    </Enter>
+
                   </div>
 
-                  <h1 className="rp-fade-in mt-3 break-words text-2xl font-extrabold tracking-tight text-slate-950 sm:text-4xl" style={{ animationDelay: "230ms" }}>
-                    {repository.name}
-                  </h1>
-
-                  <div className="rp-fade-in mt-3 flex flex-wrap items-center gap-2" style={{ animationDelay: "300ms" }}>
-                    <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${repository.snapshotStatus === "ready" ? "border-emerald-100 bg-emerald-50 text-emerald-700" : repository.snapshotStatus === "failed" ? "border-rose-100 bg-rose-50 text-rose-700" : "border-blue-100 bg-blue-50 text-blue-700"}`}>
-                      {repository.snapshotStatus === "ready" ? "Source snapshot cached" : repository.snapshotStatus === "failed" ? "Source snapshot failed" : "Source snapshot syncing"}
-                    </span>
-
-                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-bold transition-colors duration-500 ${syncStatusClasses(badgeClassStatus)}`}>
-                      <span className="relative flex h-1.5 w-1.5">
-                        {isSyncActive && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-current opacity-60" />}
-                        <span className={`relative h-1.5 w-1.5 rounded-full bg-current ${isSyncActive ? "animate-pulse" : ""}`} />
-                      </span>
-                      {badgeText}
-                    </span>
-
-                    {lastSyncedAt ? (
-                      <span className="text-xs font-medium text-slate-500">
-                        Last synced {formatDateTime(lastSyncedAt)}
-                      </span>
-                    ) : null}
-
-                    <button
-                      type="button"
-                      onClick={handleRefresh}
-                      disabled={isSyncActive}
-                      title="Queue a synchronization check for this repository"
-                      className="group/refresh inline-flex items-center gap-1.5 rounded-lg border border-[#dbe9f8] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#08152F] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-sm active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
+                  <Enter delay={420} className="flex w-full flex-wrap gap-2 sm:w-fit">
+                    <a
+                      href={repository.htmlUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="group relative inline-flex flex-1 items-center justify-center gap-2 overflow-hidden rounded-lg bg-[#2563EB] before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:w-1/3 before:-translate-x-full before:bg-gradient-to-r before:from-transparent before:via-white/40 before:to-transparent before:transition-transform before:duration-700 hover:before:translate-x-[400%] px-3.5 py-2.5 text-sm font-semibold text-white transition-all duration-300 hover:-translate-y-0.5 hover:bg-[#06BCD4] hover:text-[#08152F] hover:shadow-lg active:scale-95 sm:flex-none sm:px-4"
                     >
-                      <RefreshCw size={13} className={isSyncActive ? "animate-spin" : "transition-transform duration-500 group-hover/refresh:rotate-180"} />
-                      {isSyncActive ? "Refreshing…" : "Refresh"}
-                    </button>
-                  </div>
-
-                  <p className="rp-fade-in mt-3 max-w-3xl text-sm leading-7 text-slate-600 sm:text-base" style={{ animationDelay: "370ms" }}>
-                    {repository.description ||
-                      "No description provided for this repository."}
-                  </p>
-
+                      <span>Open on GitHub</span>
+                      <ExternalLink size={15} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                    </a>
+                    <a
+                      href={repositoryDownloadUrl(owner, repo, "", { branch })}
+                      className="group inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#08152F] transition-all duration-300 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-md active:scale-95 sm:flex-none sm:px-4"
+                    >
+                      <Download size={15} className="transition-transform duration-200 group-hover:translate-y-0.5" /> Download repository
+                    </a>
+                  </Enter>
                 </div>
 
-                <div className="rp-fade-in flex w-full flex-wrap gap-2 sm:w-fit" style={{ animationDelay: "420ms" }}>
-                  <a
-                    href={repository.htmlUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="group rp-sweep inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-3.5 py-2.5 text-sm font-semibold text-white transition-all duration-300 hover:-translate-y-0.5 hover:bg-[#06BCD4] hover:text-[#08152F] hover:shadow-lg active:scale-95 sm:flex-none sm:px-4"
-                  >
-                    <span>Open on GitHub</span>
-                    <ExternalLink size={15} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
-                  </a>
-                  <a
-                    href={repositoryDownloadUrl(owner, repo, "", { branch })}
-                    className="group inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#08152F] transition-all duration-300 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-md active:scale-95 sm:flex-none sm:px-4"
-                  >
-                    <Download size={15} className="transition-transform duration-200 group-hover:translate-y-0.5" /> Download repository
-                  </a>
+                {/* Stats */}
+                <div className="mt-7 grid gap-2 border-t border-slate-100 pt-5 sm:grid-cols-2 lg:grid-cols-4">
+
+                  <RepositoryStat
+                    icon={Star}
+                    label={repository.stars === 1 ? "Star" : "Stars"}
+                    value={repository.stars}
+                    iconClass="text-amber-500"
+                    index={0}
+                  />
+
+                  <RepositoryStat
+                    icon={GitFork}
+                    label={repository.forks === 1 ? "Fork" : "Forks"}
+                    value={repository.forks}
+                    iconClass="text-blue-600"
+                    index={1}
+                  />
+
+                  <RepositoryStat
+                    icon={Eye}
+                    label={repository.watchers === 1 ? "Watcher" : "Watchers"}
+                    value={repository.watchers}
+                    iconClass="text-slate-500"
+                    index={2}
+                  />
+
+                  <RepositoryStat
+                    label="Language"
+                    value={
+                      repository.language ||
+                      "Not reported"
+                    }
+                    index={3}
+                  />
+
                 </div>
               </div>
-
-              {/* Stats */}
-              <div className="mt-7 grid gap-2 border-t border-slate-100 pt-5 sm:grid-cols-2 lg:grid-cols-4">
-
-                <RepositoryStat
-                  icon={Star}
-                  label={repository.stars === 1 ? "Star" : "Stars"}
-                  value={repository.stars}
-                  iconClass="text-amber-500"
-                  index={0}
-                />
-
-                <RepositoryStat
-                  icon={GitFork}
-                  label={repository.forks === 1 ? "Fork" : "Forks"}
-                  value={repository.forks}
-                  iconClass="text-blue-600"
-                  index={1}
-                />
-
-                <RepositoryStat
-                  icon={Eye}
-                  label={repository.watchers === 1 ? "Watcher" : "Watchers"}
-                  value={repository.watchers}
-                  iconClass="text-slate-500"
-                  index={2}
-                />
-
-                <RepositoryStat
-                  label="Language"
-                  value={
-                    repository.language ||
-                    "Not reported"
-                  }
-                  index={3}
-                />
-
-              </div>
-            </div>
-          </header>
+            </header>
+          </Enter>
 
           {/* =================================================
               TABS
           ================================================= */}
 
           <nav
-            className="rp-fade-in mt-6 flex overflow-x-auto border-b border-slate-200"
-            style={{ animationDelay: "240ms" }}
+            className="mt-6 flex overflow-x-auto border-b border-slate-200"
             aria-label="Repository sections"
           >
             {tabs.map(
@@ -1105,7 +1124,7 @@ export default function RepositoryPage() {
               TAB CONTENT (key remounts so every tab change plays its entrance)
           ================================================= */}
 
-          <div key={activeTab} className="rp-fade-in">
+          <Enter key={activeTab}>
             {activeTab === "overview" && (
               <Overview
                 owner={owner}
@@ -1197,7 +1216,7 @@ export default function RepositoryPage() {
                 }}
               />
             )}
-          </div>
+          </Enter>
         </div>
       </main>
     </SiteLayout>
@@ -1215,13 +1234,13 @@ function RepositoryStat({
   iconClass = "text-blue-600",
   index = 0,
 }) {
-  const [ref, inView] = useInView();
+  const { ref, on: inView, style: enterStyle } = useEntrance(500 + index * 90);
   const isNumber = typeof value === "number";
 
   return (
     <div
       ref={ref}
-      style={{ transitionDelay: inView ? `${500 + index * 90}ms` : "0ms" }}
+      style={enterStyle}
       className={`group/stat flex items-center gap-3 rounded-xl px-3 py-3 transition-all duration-700 ease-out hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-sm motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-4 opacity-0"}`}
     >
       {Icon && (
@@ -1426,8 +1445,7 @@ function CodeSection(props) {
               {breadcrumbs.map((item, index) => (
                 <span
                   key={`${item}-${index}`}
-                  style={stagger(index, 40, 8)}
-                  className={`rp-slide-in ${index === breadcrumbs.length - 1 ? "font-bold text-slate-800" : "text-slate-500"}`}
+                  className={`${index === breadcrumbs.length - 1 ? "font-bold text-slate-800" : "text-slate-500"}`}
                 >
                   {index > 0 && <span className="mx-1.5 text-slate-300">/</span>}
                   {item}
@@ -1470,7 +1488,7 @@ function CodeSection(props) {
 
       {/* Code / Preview / Split and download toolbar */}
       {fileResult && !fileLoading && (
-        <div className="rp-pop mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2 shadow-sm">
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -1487,7 +1505,7 @@ function CodeSection(props) {
                   type="button"
                   onClick={() => changeViewMode("preview")}
                   aria-pressed={viewMode === "preview"}
-                  className={`rp-pop rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "preview" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "preview" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
                 >
                   Preview
                 </button>
@@ -1496,8 +1514,7 @@ function CodeSection(props) {
                   type="button"
                   onClick={() => changeViewMode("split")}
                   aria-pressed={viewMode === "split"}
-                  className={`rp-pop rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "split" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
-                  style={{ animationDelay: "60ms" }}
+                  className={`rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "split" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
                 >
                   Split
                 </button>
@@ -1517,10 +1534,10 @@ function CodeSection(props) {
       )}
 
       {/* Fixed-height IDE workspace. All panes scroll internally. */}
-      <div className="rp-fade-in flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-slate-200 bg-white shadow-[0_18px_45px_rgba(15,23,42,0.12)] sm:rounded-[24px] lg:grid lg:h-[72vh] lg:min-h-[520px] lg:max-h-[760px] lg:grid-cols-[300px_minmax(0,1fr)] lg:items-stretch">
+      <div className="flex min-w-0 flex-col overflow-hidden rounded-[20px] border border-slate-200 bg-white shadow-[0_18px_45px_rgba(15,23,42,0.12)] sm:rounded-[24px] lg:grid lg:h-[72vh] lg:min-h-[520px] lg:max-h-[760px] lg:grid-cols-[300px_minmax(0,1fr)] lg:items-stretch">
         {/* File explorer: dark background continues to the bottom of the pane. */}
         <aside
-          className={`${filesOpen ? "flex rp-slide-in" : "hidden"} h-[34vh] min-h-[220px] max-h-[320px] min-w-0 flex-col overflow-hidden border-b border-slate-700 bg-[#161b22] lg:flex lg:h-full lg:min-h-0 lg:max-h-none lg:border-b-0 lg:border-r`}
+          className={`${filesOpen ? "flex" : "hidden"} h-[34vh] min-h-[220px] max-h-[320px] min-w-0 flex-col overflow-hidden border-b border-slate-700 bg-[#161b22] lg:flex lg:h-full lg:min-h-0 lg:max-h-none lg:border-b-0 lg:border-r`}
         >
           <div className="flex shrink-0 items-center justify-between border-b border-white/5 px-4 py-3">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
@@ -1554,7 +1571,7 @@ function CodeSection(props) {
 
         {/* Right workspace column. key replays a quick fade whenever the file changes. */}
         <div className="h-[62svh] min-h-[360px] max-h-[620px] min-w-0 overflow-hidden bg-white sm:h-[72vh] sm:min-h-[520px] sm:max-h-[760px] lg:h-full lg:min-h-0 lg:max-h-none">
-          <div key={`${selectedPath}:${viewMode}`} className="rp-pop h-full">
+          <Enter key={`${selectedPath}:${viewMode}`} duration="duration-300" from="scale-[0.985]" className="h-full">
             {viewMode === "split" && showCode && showPreview ? (
               <div className="grid h-full min-h-0 min-w-0 grid-cols-1 overflow-hidden lg:grid-cols-2">
                 <div className="h-[50%] min-h-0 min-w-0 overflow-hidden lg:h-full">
@@ -1596,7 +1613,7 @@ function CodeSection(props) {
                 fillHeight
               />
             )}
-          </div>
+          </Enter>
         </div>
       </div>
     </section>
@@ -1732,7 +1749,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
   return (
     <section className="mt-6 space-y-6">
       <div className="relative overflow-hidden rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-[0_14px_34px_rgba(8,21,47,0.07)] sm:p-6">
-        <div aria-hidden="true" className="rp-float pointer-events-none absolute -right-20 -top-24 h-52 w-52 rounded-full bg-blue-100/60 blur-3xl" />
+        <div aria-hidden="true" className="animate-pulse [animation-duration:6s] pointer-events-none absolute -right-20 -top-24 h-52 w-52 rounded-full bg-blue-100/60 blur-3xl" />
         <div className="relative flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
           <div>
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-50 transition-transform duration-300 hover:rotate-6 hover:scale-110"><CalendarDays className="text-blue-700" size={21} /></div>
@@ -1740,7 +1757,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
             <p className="mt-1 text-sm leading-6 text-slate-600">Commit history from GitHub for {repository.fullName || `${owner}/${repo}`}.</p>
           </div>
           {activityChip ? (
-            <span className={`rp-pop inline-flex items-center gap-1.5 self-start rounded-full border px-3 py-1.5 text-xs font-semibold ${activityChip.classes}`}>
+            <span className={`inline-flex items-center gap-1.5 self-start rounded-full border px-3 py-1.5 text-xs font-semibold ${activityChip.classes}`}>
               {activityChip.pulse ? <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" /> : null}
               {activityChip.text}
             </span>
@@ -1771,8 +1788,8 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
       {error ? <ErrorState title="Activity unavailable" message={error} onRetry={() => setReloadKey((key) => key + 1)} /> : null}
 
       {activity && !error ? <>
-        <p className="rp-fade-in rounded-2xl border border-blue-100 bg-blue-50/60 px-5 py-4 text-sm leading-6 text-slate-700">A live view of the last 12 months of commits on {filters.branch || "the default branch"}{filters.contributor ? ` by ${filters.contributor}` : ""}.</p>
-        {activity.historyTruncated ? <p className="rp-fade-in rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">GitHub returned the first 5,000 commits for this filter. Apply a branch or contributor filter for complete totals.</p> : null}
+        <p className="rounded-2xl border border-blue-100 bg-blue-50/60 px-5 py-4 text-sm leading-6 text-slate-700">A live view of the last 12 months of commits on {filters.branch || "the default branch"}{filters.contributor ? ` by ${filters.contributor}` : ""}.</p>
+        {activity.historyTruncated ? <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">GitHub returned the first 5,000 commits for this filter. Apply a branch or contributor filter for complete totals.</p> : null}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <ActivityStat icon={FileCode2} label="Total commits" value={summary.totalCommits} index={0} />
           <ActivityStat icon={CalendarDays} label="Active days" value={summary.activeDays} index={1} />
@@ -1794,16 +1811,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
               </div>
             </div>
             <div className="mt-5 overflow-x-auto pb-1">
-              <div className="grid min-w-[720px] w-full grid-flow-col grid-rows-7 auto-cols-fr gap-1.5" aria-label="GitHub-style commit heatmap">
-                {heatmap.map((cell, index) => (
-                  <span
-                    key={cell.date}
-                    title={cell.count === null ? "Outside selected range" : `${cell.count} commit${cell.count === 1 ? "" : "s"} on ${formatDate(cell.date)}`}
-                    style={cell.count === null ? undefined : { animationDelay: `${Math.min(Math.floor(index / 7) * 12, 700)}ms` }}
-                    className={`aspect-square w-full rounded-[4px] ${cell.count === null ? "bg-transparent" : `rp-cell-in transition-transform duration-150 hover:z-10 hover:scale-150 hover:shadow-md ${heatmapClass(Math.ceil((cell.count / maxDayCount) * 4))}`}`}
-                  />
-                ))}
-              </div>
+              <Heatmap cells={heatmap} maxDayCount={maxDayCount} />
             </div>
           </div>
         </Reveal>
@@ -1817,12 +1825,12 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
               </div>
               <div className="min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto">
                 {Object.entries(groupedCommits).map(([date, commits], groupIndex) => (
-                  <div key={date} className="rp-fade-in px-5 py-5 sm:px-6" style={stagger(groupIndex, 80, 6)}>
+                  <Enter key={date} trigger="view" delay={stagger(groupIndex, 80, 6)} className="px-5 py-5 sm:px-6">
                     <h4 className="mb-3 text-xs font-bold uppercase tracking-[0.14em] text-slate-500">{date === "Unknown date" ? date : formatDate(date)}</h4>
                     <div className="space-y-3">
                       {commits.map((commit) => <CommitRow key={commit.sha} commit={commit} open={expanded.has(commit.sha)} onToggle={() => toggleCommit(commit.sha)} />)}
                     </div>
-                  </div>
+                  </Enter>
                 ))}
               </div>
               {activity.pagination.totalPages > 1 ? (
@@ -1846,13 +1854,41 @@ function heatmapClass(level) {
   return ["bg-slate-100", "bg-emerald-200", "bg-emerald-300", "bg-emerald-500", "bg-emerald-700"][Math.max(0, Math.min(4, level))];
 }
 
-function ActivityStat({ icon: Icon, label, value, small = false, index = 0 }) {
+function Heatmap({ cells, maxDayCount }) {
   const [ref, inView] = useInView();
+  const [settled, setSettled] = useState(false);
+
+  // Drop the wave delay once it has played so hover scaling stays instant.
+  useEffect(() => {
+    if (!inView) return undefined;
+    const timer = window.setTimeout(() => setSettled(true), 1600);
+    return () => window.clearTimeout(timer);
+  }, [inView]);
+
+  return (
+    <div ref={ref} className="grid min-w-[720px] w-full grid-flow-col grid-rows-7 auto-cols-fr gap-1.5" aria-label="GitHub-style commit heatmap">
+      {cells.map((cell, index) => (
+        <span
+          key={cell.date}
+          title={cell.count === null ? "Outside selected range" : `${cell.count} commit${cell.count === 1 ? "" : "s"} on ${formatDate(cell.date)}`}
+          style={cell.count === null || settled ? undefined : { transitionDelay: `${Math.min(Math.floor(index / 7) * 12, 700)}ms` }}
+          className={`aspect-square w-full rounded-[4px] ${cell.count === null
+              ? "bg-transparent"
+              : `transition-all duration-500 hover:z-10 hover:scale-150 hover:shadow-md motion-reduce:transition-none ${inView ? "scale-100 opacity-100" : "scale-[0.3] opacity-0"} ${heatmapClass(Math.ceil((cell.count / maxDayCount) * 4))}`
+            }`}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ActivityStat({ icon: Icon, label, value, small = false, index = 0 }) {
+  const { ref, on: inView, style: enterStyle } = useEntrance(index * 90);
   const isNumber = typeof value === "number";
   return (
     <div
       ref={ref}
-      style={{ transitionDelay: inView ? `${index * 90}ms` : "0ms" }}
+      style={enterStyle}
       className={`group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-700 ease-out hover:-translate-y-1 hover:border-blue-200 hover:shadow-[0_10px_28px_rgba(37,99,235,0.1)] motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0"}`}
     >
       <span aria-hidden="true" className="absolute inset-x-0 top-0 h-0.5 origin-left scale-x-0 bg-gradient-to-r from-[#2563EB] to-[#06BCD4] transition-transform duration-500 group-hover:scale-x-100" />
@@ -1896,10 +1932,10 @@ function CommitRow({ commit, open, onToggle }) {
         <span className="inline-flex items-center gap-1 text-rose-700"><Minus size={13} />{commit.deletions}</span>
       </div>
       {open ? (
-        <div className="rp-fade-in mt-4 border-t border-slate-200 pt-4">
+        <div className="mt-4 border-t border-slate-200 pt-4">
           <div className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-white">
             {commit.files.length ? commit.files.map((file, index) => (
-              <div key={file.filename} style={stagger(index, 30, 12)} className="rp-slide-in flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-xs transition-colors last:border-0 hover:bg-blue-50/50">
+              <div key={file.filename} className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 text-xs transition-colors last:border-0 hover:bg-blue-50/50">
                 <code className="min-w-0 break-all text-slate-700">{file.filename}</code>
                 <span className="shrink-0 text-slate-500">+{file.additions} −{file.deletions}</span>
               </div>

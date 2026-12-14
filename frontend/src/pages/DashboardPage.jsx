@@ -35,29 +35,7 @@ const PANEL =
 const EYEBROW = "text-[10px] font-bold uppercase tracking-[0.19em] text-[#174A91]";
 const DASHBOARD_SECTIONS = new Set(["overview", "repositories", "activity", "languages"]);
 
-/* ─── Animation helpers ─── */
-const ANIMATION_CSS = `
-@keyframes dash-fade-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
-@keyframes dash-pop { from { opacity: 0; transform: translateX(10px) scale(.96); } to { opacity: 1; transform: none; } }
-@keyframes dash-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-@keyframes dash-float { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(-14px, 12px, 0); } }
-@keyframes dash-grow { from { width: 0; } to { width: 1.75rem; } }
-@keyframes dash-gradient { from { background-position: 0% 50%; } to { background-position: 200% 50%; } }
-@keyframes dash-sweep { from { transform: translateX(-120%) skewX(-18deg); } to { transform: translateX(320%) skewX(-18deg); } }
-.dash-fade-in { animation: dash-fade-in .65s cubic-bezier(.22, 1, .36, 1) both; }
-.dash-pop { animation: dash-pop .28s cubic-bezier(.22, 1, .36, 1) both; }
-.dash-float { animation: dash-float 9s ease-in-out infinite; }
-.dash-grow { animation: dash-grow .8s .2s cubic-bezier(.22, 1, .36, 1) both; }
-.dash-shimmer::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent); animation: dash-shimmer 2.4s ease-in-out infinite; }
-.dash-gradient-text { background-image: linear-gradient(90deg, #1d4ed8, #06bcd4, #1d4ed8); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: dash-gradient 4s linear infinite; }
-.dash-sweep::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 28%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.55), transparent); transform: translateX(-120%) skewX(-18deg); pointer-events: none; }
-.dash-sweep:hover::before { animation: dash-sweep 1.1s ease-out; }
-@media (prefers-reduced-motion: reduce) {
-  .dash-fade-in, .dash-pop, .dash-float, .dash-grow, .dash-gradient-text { animation: none !important; }
-  .dash-shimmer::after, .dash-sweep:hover::before { animation: none !important; display: none; }
-}
-`;
-
+/* ─── Animation helpers (Tailwind utilities only) ─── */
 const prefersReducedMotion = () =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
@@ -97,17 +75,49 @@ function useInView(threshold = 0.12) {
   return [ref, inView];
 }
 
-// Fades and slides content in once it scrolls into view.
-function Reveal({ children, delay = 0, className = "" }) {
+// Tracks whether an element's entrance has finished, so its stagger delay
+// never slows later hover transitions.
+function useEntrance(delay = 0, trigger = "view") {
   const [ref, inView] = useInView();
+  const mounted = useMounted();
+  const on = trigger === "view" ? inView : mounted;
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (!on) return undefined;
+    const timer = window.setTimeout(() => setSettled(true), delay + 800);
+    return () => window.clearTimeout(timer);
+  }, [on, delay]);
+  return { ref, on, style: { transitionDelay: on && !settled ? `${delay}ms` : "0ms" } };
+}
+
+// Transition-based entrance (Tailwind only): plays on mount or when scrolled into view.
+function Enter({
+  children,
+  delay = 0,
+  trigger = "mount",
+  as: Tag = "div",
+  from = "translate-y-4",
+  duration = "duration-700",
+  className = "",
+}) {
+  const { ref, on, style } = useEntrance(delay, trigger);
   return (
-    <div
+    <Tag
       ref={ref}
-      style={{ transitionDelay: inView ? `${delay}ms` : "0ms" }}
-      className={`transition-all duration-700 ease-out motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0"} ${className}`}
+      style={style}
+      className={`transition-all ${duration} ease-out motion-reduce:transition-none ${on ? "translate-x-0 translate-y-0 scale-100 opacity-100" : `${from} opacity-0`} ${className}`}
     >
       {children}
-    </div>
+    </Tag>
+  );
+}
+
+// Fades and slides content in once it scrolls into view.
+function Reveal({ children, delay = 0, className = "" }) {
+  return (
+    <Enter trigger="view" delay={delay} from="translate-y-5" className={className}>
+      {children}
+    </Enter>
   );
 }
 
@@ -182,7 +192,7 @@ function formatMetricValue(value) {
 }
 
 // Staggered entrance for items in a list or grid (capped so long lists stay snappy).
-const stagger = (index, step = 70, max = 10) => ({ animationDelay: `${Math.min(index, max) * step}ms` });
+const stagger = (index, step = 70, max = 10) => Math.min(index, max) * step;
 
 export default function DashboardPage() {
   const [searchParams] = useSearchParams();
@@ -415,7 +425,6 @@ export default function DashboardPage() {
 
   return (
     <SiteLayout showFooter={false}>
-      <style>{ANIMATION_CSS}</style>
       {/* Break out of SiteLayout's centered content wrapper so the dashboard
           can use the full viewport width and begin directly below the navbar. */}
       <div className="relative left-1/2 -mt-6 w-screen max-w-[100vw] -translate-x-1/2 overflow-x-clip bg-[#f5faff]">
@@ -444,7 +453,7 @@ export default function DashboardPage() {
             />
 
             {/* key remounts the section so every tab change plays its entrance */}
-            {loading ? <DashboardLoading /> : <div key={activeSection} className="dash-fade-in">{content}</div>}
+            {loading ? <DashboardLoading /> : <Enter key={activeSection}>{content}</Enter>}
           </main>
         </div>
       </div>
@@ -465,102 +474,116 @@ function PageHeader({
   onSubmit,
 }) {
   const syncing = profile?.syncStatus === "syncing";
+  const mounted = useMounted();
 
   return (
     <div className="relative mb-5 flex flex-col justify-between gap-4 border-b border-[#d9e5f2] pb-5 sm:flex-row sm:items-end">
-      <span aria-hidden="true" className="pointer-events-none absolute bottom-[-1px] left-0 h-px w-full origin-left bg-gradient-to-r from-[#06BCD4] via-[#2563EB] to-transparent" />
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute bottom-[-1px] left-0 h-px origin-left bg-gradient-to-r from-[#06BCD4] via-[#2563EB] to-transparent transition-all duration-[1400ms] ease-out ${mounted ? "w-full" : "w-0"}`}
+      />
       <div className="min-w-0">
-        <div className="dash-fade-in flex items-center gap-2">
-          <span className="dash-grow h-1 w-7 rounded-full bg-[#06BCD4]" />
+        <Enter className="flex items-center gap-2">
+          <span className={`h-1 rounded-full bg-[#06BCD4] transition-all duration-1000 ease-out ${mounted ? "w-7" : "w-0"}`} />
           <p className={EYEBROW}>Developer intelligence</p>
-        </div>
-        <h1 className="dash-fade-in mt-2 text-2xl font-bold tracking-tight text-[#08152f] sm:text-3xl" style={{ animationDelay: "90ms" }}>
-          Developer overview
-        </h1>
-        <p className="dash-fade-in mt-1 text-sm text-slate-500" style={{ animationDelay: "180ms" }}>
-          Public GitHub profile analysis for{" "}
-          <span className="dash-gradient-text font-semibold">@{selectedUser}</span>
-        </p>
-        {profile && (
-          <p
-            className={`dash-fade-in mt-3 inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${profile.cacheStale ? "border-amber-200 bg-amber-50 text-amber-800" : "border-blue-100 bg-blue-50 text-blue-800"}`}
-            style={{ animationDelay: "270ms" }}
-          >
-            <span className="relative flex h-1.5 w-1.5">
-              {syncing && (
-                <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${profile.cacheStale ? "bg-amber-400" : "bg-blue-400"}`} />
-              )}
-              <span className={`relative h-1.5 w-1.5 rounded-full ${profile.cacheStale ? "bg-amber-500" : "bg-blue-500"}`} />
-            </span>
-            {profile.syncStatus === "syncing" ? "Syncing cached GitHub data" : profile.syncStatus === "cached" ? "Cached GitHub data" : profile.syncStatus === "failed" ? "Stale cached data — GitHub sync failed" : profile.syncStatus === "stale" ? "Stale cached GitHub data" : "GitHub data updated"}
+        </Enter>
+        <Enter delay={90}>
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-[#08152f] sm:text-3xl">
+            Developer overview
+          </h1>
+        </Enter>
+        <Enter delay={180}>
+          <p className="mt-1 text-sm text-slate-500">
+            Public GitHub profile analysis for{" "}
+            <span className="bg-gradient-to-r from-blue-600 to-cyan-500 bg-clip-text font-semibold text-transparent">@{selectedUser}</span>
           </p>
+        </Enter>
+        {profile && (
+          <Enter delay={270} className="mt-3 inline-block">
+            <p
+              className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold ${profile.cacheStale ? "border-amber-200 bg-amber-50 text-amber-800" : "border-blue-100 bg-blue-50 text-blue-800"}`}
+            >
+              <span className="relative flex h-1.5 w-1.5">
+                {syncing && (
+                  <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${profile.cacheStale ? "bg-amber-400" : "bg-blue-400"}`} />
+                )}
+                <span className={`relative h-1.5 w-1.5 rounded-full ${profile.cacheStale ? "bg-amber-500" : "bg-blue-500"}`} />
+              </span>
+              {profile.syncStatus === "syncing" ? "Syncing cached GitHub data" : profile.syncStatus === "cached" ? "Cached GitHub data" : profile.syncStatus === "failed" ? "Stale cached data — GitHub sync failed" : profile.syncStatus === "stale" ? "Stale cached GitHub data" : "GitHub data updated"}
+            </p>
+          </Enter>
         )}
       </div>
 
       <div className="flex w-full flex-col gap-1.5 sm:w-auto sm:items-end">
         {!quickSearchOpen ? (
-          <button
-            type="button"
-            onClick={() => {
-              setQuickUsername("");
-              setQuickSearchError("");
-              setQuickSearchOpen(true);
-            }}
-            className="group dash-fade-in inline-flex w-fit shrink-0 items-center gap-2 rounded-lg border border-[#cbd9e9] bg-white px-4 py-2.5 text-sm font-semibold text-[#08152f] transition-all duration-300 hover:-translate-y-0.5 hover:border-[#2563EB] hover:text-[#2563EB] hover:shadow-md active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4] focus-visible:ring-offset-2"
-            style={{ animationDelay: "200ms" }}
-          >
-            <Search size={16} aria-hidden="true" className="transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-12" />
-            Search another user
-          </button>
-        ) : (
-          <form
-            onSubmit={onSubmit}
-            noValidate
-            className="dash-pop flex h-11 w-full items-center gap-2 rounded-lg border border-[#cbd9e9] bg-white px-3 shadow-sm transition-all duration-300 focus-within:border-[#2563EB] focus-within:shadow-[0_0_0_4px_rgba(6,188,212,.14)] sm:w-[320px]"
-          >
-            <Search size={16} className="shrink-0 text-[#2563EB]" aria-hidden="true" />
-            <input
-              ref={quickSearchInputRef}
-              id="quick-user-search-input"
-              type="text"
-              value={quickUsername}
-              onChange={(event) => {
-                setQuickUsername(event.target.value);
-                if (quickSearchError) setQuickSearchError("");
-              }}
-              placeholder="GitHub username"
-              aria-label="Search GitHub username"
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              aria-invalid={Boolean(quickSearchError)}
-              aria-describedby={quickSearchError ? "quick-user-search-error" : undefined}
-              className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-[#08152f] outline-none placeholder:text-slate-400 focus:outline-none focus:ring-0"
-            />
-            <button
-              type="submit"
-              aria-label="Search"
-              className="group flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white transition-all duration-200 hover:bg-[#08152f] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
-            >
-              <ArrowUpRight size={15} aria-hidden="true" className="transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
-            </button>
+          <Enter delay={200} from="translate-y-2" className="w-fit">
             <button
               type="button"
               onClick={() => {
-                setQuickSearchOpen(false);
+                setQuickUsername("");
                 setQuickSearchError("");
+                setQuickSearchOpen(true);
               }}
-              aria-label="Close search"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-all duration-200 hover:rotate-90 hover:bg-slate-100 hover:text-[#08152f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
+              className="group inline-flex w-fit shrink-0 items-center gap-2 rounded-lg border border-[#cbd9e9] bg-white px-4 py-2.5 text-sm font-semibold text-[#08152f] transition-all duration-300 hover:-translate-y-0.5 hover:border-[#2563EB] hover:text-[#2563EB] hover:shadow-md active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4] focus-visible:ring-offset-2"
             >
-              <X size={15} aria-hidden="true" />
+              <Search size={16} aria-hidden="true" className="transition-transform duration-300 group-hover:-rotate-12 group-hover:scale-110" />
+              Search another user
             </button>
-          </form>
+          </Enter>
+        ) : (
+          <Enter from="translate-x-3 scale-95" duration="duration-300" className="w-full sm:w-auto">
+            <form
+              onSubmit={onSubmit}
+              noValidate
+              className="flex h-11 w-full items-center gap-2 rounded-lg border border-[#cbd9e9] bg-white px-3 shadow-sm transition-all duration-300 focus-within:border-[#2563EB] focus-within:shadow-[0_0_0_4px_rgba(6,188,212,.14)] sm:w-[320px]"
+            >
+              <Search size={16} className="shrink-0 text-[#2563EB]" aria-hidden="true" />
+              <input
+                ref={quickSearchInputRef}
+                id="quick-user-search-input"
+                type="text"
+                value={quickUsername}
+                onChange={(event) => {
+                  setQuickUsername(event.target.value);
+                  if (quickSearchError) setQuickSearchError("");
+                }}
+                placeholder="GitHub username"
+                aria-label="Search GitHub username"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={Boolean(quickSearchError)}
+                aria-describedby={quickSearchError ? "quick-user-search-error" : undefined}
+                className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-[#08152f] outline-none placeholder:text-slate-400 focus:outline-none focus:ring-0"
+              />
+              <button
+                type="submit"
+                aria-label="Search"
+                className="group flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white transition-all duration-200 hover:bg-[#08152f] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
+              >
+                <ArrowUpRight size={15} aria-hidden="true" className="transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickSearchOpen(false);
+                  setQuickSearchError("");
+                }}
+                aria-label="Close search"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-all duration-200 hover:rotate-90 hover:bg-slate-100 hover:text-[#08152f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </form>
+          </Enter>
         )}
         {quickSearchOpen && quickSearchError && (
-          <p id="quick-user-search-error" role="alert" className="dash-fade-in text-xs font-medium text-red-600">
-            {quickSearchError}
-          </p>
+          <Enter from="-translate-y-1" duration="duration-300">
+            <p id="quick-user-search-error" role="alert" className="text-xs font-medium text-red-600">
+              {quickSearchError}
+            </p>
+          </Enter>
         )}
       </div>
     </div>
@@ -654,8 +677,8 @@ function ProfileCard({ profile }) {
   const displayName = profile.name || profile.username || "GitHub developer";
 
   return (
-    <section className="dash-sweep group relative overflow-hidden rounded-2xl border border-[#d9e5f2] border-t-2 border-t-[#06BCD4] bg-white p-5 shadow-[0_6px_24px_rgba(8,21,47,0.05)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_14px_32px_rgba(8,21,47,0.08)] sm:p-6">
-      <div className="dash-float pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-[#dff6fc] opacity-70 blur-3xl transition-transform duration-700 group-hover:scale-125" />
+    <section className="group relative overflow-hidden before:pointer-events-none before:absolute before:inset-y-0 before:left-0 before:z-10 before:w-1/3 before:-translate-x-full before:bg-gradient-to-r before:from-transparent before:via-white/50 before:to-transparent before:transition-transform before:duration-1000 hover:before:translate-x-[400%] rounded-2xl border border-[#d9e5f2] border-t-2 border-t-[#06BCD4] bg-white p-5 shadow-[0_6px_24px_rgba(8,21,47,0.05)] transition-all duration-300 hover:border-blue-200 hover:shadow-[0_14px_32px_rgba(8,21,47,0.08)] sm:p-6">
+      <div className="animate-pulse [animation-duration:6s] pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-[#dff6fc] opacity-70 blur-3xl transition-transform duration-700 group-hover:scale-125" />
       <div className="relative flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
         <div className="flex min-w-0 items-center gap-4">
           {/* Avatar with a slowly rotating gradient ring */}
@@ -759,7 +782,7 @@ function ProfileInitial({ name }) {
 }
 
 function StatCard({ icon: Icon, label, value, index }) {
-  const [ref, inView] = useInView();
+  const { ref, on: inView, style: enterStyle } = useEntrance(index * 90);
   const accents = [
     "from-[#08152f] to-[#174A91]",
     "from-[#174A91] to-[#2563EB]",
@@ -771,7 +794,7 @@ function StatCard({ icon: Icon, label, value, index }) {
   return (
     <article
       ref={ref}
-      style={{ transitionDelay: inView ? `${index * 90}ms` : "0ms" }}
+      style={enterStyle}
       className={`group relative overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_4px_18px_rgba(15,35,70,0.035)] transition-all duration-700 ease-out hover:-translate-y-1 hover:border-blue-200 hover:shadow-[0_14px_30px_rgba(37,99,235,0.09)] motion-reduce:transition-none motion-reduce:hover:translate-y-0 sm:p-5 ${inView ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0"}`}
     >
       <div className="pointer-events-none absolute -right-10 -top-12 h-32 w-32 rounded-full bg-blue-100/70 blur-2xl transition-transform duration-500 group-hover:scale-150" />
@@ -792,7 +815,7 @@ function StatCard({ icon: Icon, label, value, index }) {
       <div className="relative mt-4 h-1 overflow-hidden rounded-full bg-slate-100">
         <div
           className={`h-full rounded-full bg-gradient-to-r ${accent} transition-all duration-1000 ease-out group-hover:!w-2/3`}
-          style={{ width: inView ? "33%" : "0%", transitionDelay: inView ? `${300 + index * 90}ms` : "0ms" }}
+          style={{ width: inView ? "33%" : "0%" }}
         />
       </div>
     </article>
@@ -819,9 +842,11 @@ function ProgressBar({ value, color = "blue", delay = 0 }) {
   return (
     <div ref={ref} className="h-2 overflow-hidden rounded-full bg-slate-100">
       <div
-        className={`dash-shimmer relative h-full overflow-hidden rounded-full bg-gradient-to-r ${fill} transition-[width] duration-1000 ease-out`}
+        className={`relative h-full overflow-hidden rounded-full bg-gradient-to-r ${fill} transition-[width] duration-1000 ease-out`}
         style={{ width: `${width}%` }}
-      />
+      >
+        <span aria-hidden="true" className="absolute inset-0 animate-pulse bg-gradient-to-r from-transparent via-white/40 to-transparent" />
+      </div>
     </div>
   );
 }
@@ -833,7 +858,7 @@ function DnaPanel({ profile, open, setOpen }) {
 
   return (
     <section className={`${PANEL} group relative h-full overflow-hidden p-5 sm:p-6`}>
-      <div className="dash-float pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-blue-100/60 blur-3xl transition-transform duration-700 group-hover:scale-125" />
+      <div className="animate-pulse [animation-duration:6s] pointer-events-none absolute -right-20 -top-24 h-56 w-56 rounded-full bg-blue-100/60 blur-3xl transition-transform duration-700 group-hover:scale-125" />
       <div className="pointer-events-none absolute left-0 top-0 h-1 w-0 bg-gradient-to-r from-[#08152f] via-[#2563EB] to-[#06BCD4] transition-all duration-700 group-hover:w-full" />
 
       <div className="relative">
@@ -906,7 +931,7 @@ function LanguageSummary({ profile }) {
 
   return (
     <section className={`${PANEL} group relative h-full overflow-hidden p-5 sm:p-6`}>
-      <div className="dash-float pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-cyan-100/50 blur-3xl transition-transform duration-700 group-hover:scale-125" />
+      <div className="animate-pulse [animation-duration:6s] pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-cyan-100/50 blur-3xl transition-transform duration-700 group-hover:scale-125" />
       <div className="relative flex items-start justify-between gap-4">
         <div>
           <p className={EYEBROW}>Language distribution</p>
@@ -970,22 +995,22 @@ function LanguageSummary({ profile }) {
             {data.map((item, index) => {
               const active = activeLanguage === item.name;
               return (
-                <button
-                  key={item.name}
-                  type="button"
-                  onMouseEnter={() => setActiveLanguage(item.name)}
-                  onMouseLeave={() => setActiveLanguage(null)}
-                  onFocus={() => setActiveLanguage(item.name)}
-                  onBlur={() => setActiveLanguage(null)}
-                  style={stagger(index, 80)}
-                  className={`dash-fade-in flex min-w-0 items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active ? "-translate-y-0.5 border-blue-200 bg-blue-50 shadow-sm" : "border-slate-100 bg-slate-50/80 hover:border-blue-100 hover:bg-blue-50/60"}`}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <span className={`h-2.5 w-2.5 shrink-0 rounded-full transition-transform duration-200 ${COLOR_MARKERS[index % COLOR_MARKERS.length]} ${active ? "scale-150" : ""}`} />
-                    <span className="truncate text-xs font-medium text-slate-600">{item.name}</span>
-                  </span>
-                  <span className="shrink-0 text-xs font-bold tabular-nums text-slate-900">{item.percentage}%</span>
-                </button>
+                <Enter key={item.name} trigger="view" delay={stagger(index, 80)} className="min-w-0">
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActiveLanguage(item.name)}
+                    onMouseLeave={() => setActiveLanguage(null)}
+                    onFocus={() => setActiveLanguage(item.name)}
+                    onBlur={() => setActiveLanguage(null)}
+                    className={`flex w-full min-w-0 items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${active ? "-translate-y-0.5 border-blue-200 bg-blue-50 shadow-sm" : "border-slate-100 bg-slate-50/80 hover:border-blue-100 hover:bg-blue-50/60"}`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full transition-transform duration-200 ${COLOR_MARKERS[index % COLOR_MARKERS.length]} ${active ? "scale-150" : ""}`} />
+                      <span className="truncate text-xs font-medium text-slate-600">{item.name}</span>
+                    </span>
+                    <span className="shrink-0 text-xs font-bold tabular-nums text-slate-900">{item.percentage}%</span>
+                  </button>
+                </Enter>
               );
             })}
           </div>
@@ -1029,7 +1054,7 @@ function Repositories({
       <div className="overflow-hidden rounded-xl border border-[#dbe9f8] bg-white">
         <div className="grid border-b border-[#dbe9f8] lg:grid-cols-[1.2fr_0.8fr]">
           <div className="group relative overflow-hidden bg-[#08152F] px-6 py-6 text-white sm:px-8">
-            <div aria-hidden="true" className="dash-float pointer-events-none absolute -right-16 -top-20 h-52 w-52 rounded-full bg-[#2563EB]/25 blur-3xl" />
+            <div aria-hidden="true" className="animate-pulse [animation-duration:6s] pointer-events-none absolute -right-16 -top-20 h-52 w-52 rounded-full bg-[#2563EB]/25 blur-3xl" />
             <div aria-hidden="true" className="pointer-events-none absolute bottom-0 left-0 h-0.5 w-0 bg-gradient-to-r from-[#06BCD4] to-[#2563EB] transition-all duration-700 group-hover:w-full" />
             <p className="relative font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-[#06BCD4]">
               01 / Repository Explorer
@@ -1093,7 +1118,7 @@ function Repositories({
                   type="button"
                   onClick={() => setQuery("")}
                   aria-label="Clear search"
-                  className="dash-pop rounded-md p-1 text-slate-400 transition-all duration-200 hover:rotate-90 hover:bg-[#dbe9f8] hover:text-[#08152F]"
+                  className="rounded-md p-1 text-slate-400 transition-all duration-200 hover:rotate-90 hover:bg-[#dbe9f8] hover:text-[#08152F]"
                 >
                   <X size={15} />
                 </button>
@@ -1135,7 +1160,7 @@ function Repositories({
           </div>
 
           {hasFilters && (
-            <div className="dash-fade-in mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#dbe9f8] pt-3">
+            <Enter from="-translate-y-2" duration="duration-300" className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#dbe9f8] pt-3">
               <span className="font-mono text-[10px] uppercase tracking-wider text-slate-500">
                 Active filter: {language !== "All" ? language : "All languages"}
                 {query ? ` · "${query}"` : ""}
@@ -1150,7 +1175,7 @@ function Repositories({
               >
                 <X size={13} /> Clear filters
               </button>
-            </div>
+            </Enter>
           )}
         </div>
       </div>
@@ -1159,13 +1184,13 @@ function Repositories({
       {repositories.length ? (
         <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
           {repositories.map((repository, index) => (
-            <div
+            <Enter
               key={repository.id || repository.fullName || repository.name}
-              className="dash-fade-in h-full"
-              style={stagger(index, 60, 9)}
+              delay={stagger(index, 60, 9)}
+              className="h-full"
             >
               <RepositoryCard repository={repository} />
-            </div>
+            </Enter>
           ))}
         </div>
       ) : (
@@ -1228,32 +1253,36 @@ function ActivityPanel({ profile, repositories, loading }) {
                 const pushedAt = repository.pushedAt || repository.pushed_at;
                 const hasPushDate = Boolean(pushedAt) && !Number.isNaN(new Date(pushedAt).getTime());
                 return (
-                  <li
+                  <Enter
+                    as="li"
                     key={repository.id || repository.fullName || repository.name}
-                    style={stagger(index, 70, 8)}
-                    className="dash-fade-in group relative flex flex-col gap-2 rounded-xl px-3 py-3 transition-all duration-200 hover:translate-x-1 hover:bg-blue-50/60 sm:flex-row sm:items-center sm:justify-between"
+                    trigger="view"
+                    delay={stagger(index, 70, 8)}
+                    from="translate-y-3"
                   >
-                    <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 origin-top scale-y-0 rounded-full bg-gradient-to-b from-[#2563EB] to-[#06BCD4] transition-transform duration-300 group-hover:scale-y-100" />
-                    <div className="min-w-0">
-                      {owner ? (
-                        <Link
-                          to={`/repository/${encodeURIComponent(owner)}/${encodeURIComponent(repository.name)}`}
-                          className="truncate text-sm font-bold text-slate-800 transition-colors hover:text-blue-700"
-                        >
-                          {repository.name}
-                        </Link>
-                      ) : (
-                        <span className="text-sm font-bold text-slate-800">{repository.name}</span>
-                      )}
-                      <p className="mt-1 text-xs text-slate-500">
-                        {hasPushDate ? `Updated ${formatDate(pushedAt)}` : "No commits yet"}
-                      </p>
+                    <div className="group relative flex flex-col gap-2 rounded-xl px-3 py-3 transition-all duration-200 hover:translate-x-1 hover:bg-blue-50/60 sm:flex-row sm:items-center sm:justify-between">
+                      <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 origin-top scale-y-0 rounded-full bg-gradient-to-b from-[#2563EB] to-[#06BCD4] transition-transform duration-300 group-hover:scale-y-100" />
+                      <div className="min-w-0">
+                        {owner ? (
+                          <Link
+                            to={`/repository/${encodeURIComponent(owner)}/${encodeURIComponent(repository.name)}`}
+                            className="truncate text-sm font-bold text-slate-800 transition-colors hover:text-blue-700"
+                          >
+                            {repository.name}
+                          </Link>
+                        ) : (
+                          <span className="text-sm font-bold text-slate-800">{repository.name}</span>
+                        )}
+                        <p className="mt-1 text-xs text-slate-500">
+                          {hasPushDate ? `Updated ${formatDate(pushedAt)}` : "No commits yet"}
+                        </p>
+                      </div>
+                      <span className="inline-flex w-fit items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-600 transition-colors group-hover:bg-white">
+                        <span className="h-1.5 w-1.5 rounded-full bg-blue-500 transition-transform duration-300 group-hover:scale-150" />
+                        {repository.language || "Language not detected"}
+                      </span>
                     </div>
-                    <span className="inline-flex w-fit items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-600 transition-colors group-hover:bg-white">
-                      <span className="h-1.5 w-1.5 rounded-full bg-blue-500 transition-transform duration-300 group-hover:scale-150" />
-                      {repository.language || "Language not detected"}
-                    </span>
-                  </li>
+                  </Enter>
                 );
               })}
             </ul>
@@ -1273,11 +1302,11 @@ function ActivityPanel({ profile, repositories, loading }) {
 }
 
 function Metric({ icon: Icon, label, value, index = 0 }) {
-  const [ref, inView] = useInView();
+  const { ref, on: inView, style: enterStyle } = useEntrance(index * 100);
   return (
     <div
       ref={ref}
-      style={{ transitionDelay: inView ? `${index * 100}ms` : "0ms" }}
+      style={enterStyle}
       className={`group/metric rounded-xl border border-slate-200 bg-slate-50/80 p-4 transition-all duration-700 ease-out hover:-translate-y-0.5 hover:border-blue-200 hover:bg-blue-50/60 hover:shadow-sm motion-reduce:transition-none ${inView ? "translate-y-0 opacity-100" : "translate-y-5 opacity-0"}`}
     >
       <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-blue-700 shadow-sm ring-1 ring-slate-100 transition-transform duration-300 group-hover/metric:scale-110 group-hover/metric:rotate-6">
@@ -1306,22 +1335,20 @@ function LanguagesPanel({ profile, count }) {
         {languages.length ? (
           <ol className="mt-6 space-y-5">
             {languages.map((item, index) => (
-              <li
-                key={item.name}
-                style={stagger(index, 90)}
-                className="dash-fade-in group/rank rounded-xl px-2 py-1 transition-all duration-200 hover:translate-x-1 hover:bg-blue-50/60"
-              >
-                <div className="mb-2 flex items-center justify-between gap-3 text-sm">
-                  <span className="min-w-0 truncate font-bold text-slate-700 transition-colors group-hover/rank:text-blue-700">
-                    <span className="mr-3 font-mono text-xs text-slate-400">{String(index + 1).padStart(2, "0")}</span>
-                    {item.name}
-                  </span>
-                  <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-500">
-                    {number(item.percentage)}% <span className="text-slate-300">·</span> {count[item.name] || 0} repos
-                  </span>
+              <Enter as="li" key={item.name} trigger="view" delay={stagger(index, 90)} from="translate-y-3">
+                <div className="group/rank rounded-xl px-2 py-1 transition-all duration-200 hover:translate-x-1 hover:bg-blue-50/60">
+                  <div className="mb-2 flex items-center justify-between gap-3 text-sm">
+                    <span className="min-w-0 truncate font-bold text-slate-700 transition-colors group-hover/rank:text-blue-700">
+                      <span className="mr-3 font-mono text-xs text-slate-400">{String(index + 1).padStart(2, "0")}</span>
+                      {item.name}
+                    </span>
+                    <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-500">
+                      {number(item.percentage)}% <span className="text-slate-300">·</span> {count[item.name] || 0} repos
+                    </span>
+                  </div>
+                  <ProgressBar value={item.percentage} color={index % 2 ? "cyan" : "blue"} delay={index * 120} />
                 </div>
-                <ProgressBar value={item.percentage} color={index % 2 ? "cyan" : "blue"} delay={index * 120} />
-              </li>
+              </Enter>
             ))}
           </ol>
         ) : (
