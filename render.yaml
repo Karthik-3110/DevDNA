@@ -52,7 +52,9 @@ services:
       - key: NODE_VERSION
         value: 22
       - key: VITE_API_BASE_URL
-        value: https://devdna.onrender.com
+        # Comma-separated backend URLs, tried in order: the new backend
+        # first, the old backend kept as a fallback.
+        value: "https://devdna-1.onrender.com,https://devdna.onrender.com"
     routes:
       - type: rewrite
         source: /*

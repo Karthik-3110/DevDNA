@@ -1,18 +1,60 @@
 const LOCAL_API_BASE_URL = "http://localhost:5000";
-const DEPLOYED_API_BASE_URL = "https://devdna.onrender.com";
+const DEPLOYED_API_BASE_URL = "https://devdna-1.onrender.com";
+// Old backend deployment, kept as a fallback if the new one is unreachable.
+const FALLBACK_API_BASE_URL = "https://devdna.onrender.com";
 
 // A local UI should always use the local API. This prevents a production URL
 // left in a developer's .env file from silently sending local testing traffic
-// to the deployed backend. The deployed build receives its API URL from
-// VITE_API_BASE_URL in Render (see render.yaml).
+// to the deployed backend. The deployed build receives its API URLs from
+// VITE_API_BASE_URL in Render (see render.yaml), which may list several
+// comma-separated URLs. Configured URLs are tried in order, then the new
+// backend, then the old backend kept as a fallback (see fetchApi below).
 const isLocalBrowser =
   typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
-const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim();
-const API_BASE_URL = (
-  isLocalBrowser
-    ? LOCAL_API_BASE_URL
-    : configuredApiBaseUrl || DEPLOYED_API_BASE_URL
-).replace(/\/+$/, "");
+
+function normalizeBaseUrl(value) {
+  return String(value || "").trim().replace(/\/+$/, "");
+}
+
+function parseBaseUrls(value) {
+  return String(value || "")
+    .split(",")
+    .map(normalizeBaseUrl)
+    .filter(Boolean);
+}
+
+const configuredApiBaseUrls = parseBaseUrls(import.meta.env?.VITE_API_BASE_URL);
+const API_BASE_URLS = isLocalBrowser
+  ? [LOCAL_API_BASE_URL]
+  : [...new Set([...configuredApiBaseUrls, DEPLOYED_API_BASE_URL, FALLBACK_API_BASE_URL])];
+// Primary backend URL, used for direct links (e.g. file downloads) that
+// cannot retry against a fallback.
+const API_BASE_URL = API_BASE_URLS[0];
+
+function isRetryableResponse(response) {
+  // Gateway/unavailable responses, e.g. a suspended or cold-starting Render
+  // service. Real API errors (4xx, or a 500 with an error payload) from a
+  // reachable backend are returned as-is instead of being retried elsewhere.
+  return response.status === 502 || response.status === 503 || response.status === 504;
+}
+
+async function fetchApi(pathname, init = {}) {
+  let lastError;
+  for (let index = 0; index < API_BASE_URLS.length; index += 1) {
+    const isLastBackend = index === API_BASE_URLS.length - 1;
+    try {
+      const response = await fetch(`${API_BASE_URLS[index]}${pathname}`, init);
+      if (!isLastBackend && isRetryableResponse(response)) continue;
+      return response;
+    } catch (error) {
+      // An aborted signal (caller cancellation or the request timeout in
+      // requestApi) cannot be retried against another backend.
+      if (error?.name === "AbortError" || isLastBackend) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError || new Error("Request failed");
+}
 const responseCache = new Map();
 const inFlight = new Map();
 
@@ -44,7 +86,7 @@ async function requestApi(pathname, { signal, force = false } = {}) {
   const requestSignal = signal && typeof AbortSignal.any === "function"
     ? AbortSignal.any([signal, timeoutController.signal])
     : timeoutController.signal;
-  const request = fetch(`${API_BASE_URL}${pathname}`, { signal: requestSignal })
+  const request = fetchApi(pathname, { signal: requestSignal })
     .then(async (response) => {
       const payload = await response.json().catch(() => null);
       if (!response.ok) {
@@ -147,7 +189,7 @@ export function fetchRepositorySyncStatus(owner, repo, branch = "") {
 export async function requestRepositorySync(owner, repo, branch = "") {
   const prefix = `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   clearGitHubClientCache(prefix);
-  const response = await fetch(`${API_BASE_URL}${prefix}/sync${queryString({ branch })}`, {
+  const response = await fetchApi(`${prefix}/sync${queryString({ branch })}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     // force=true: a manual refresh revalidates repository metadata (stars,
@@ -171,7 +213,7 @@ export function fetchRepositoryContents(owner, repo, path = "", branch = "", opt
 export function fetchRepositoryArchitecture(owner, repo, branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/architecture${queryString({ branch })}`, options); }
 export function fetchComponentPreview(owner, repo, { path, branch = "", exportName = "", component = "", mode = "" } = {}, options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/preview${queryString({ path, branch, export: exportName, component, mode })}`, options); }
 export async function fetchReadmeSummary(owner, repo, { branch = "", commitSha = "", content = "" } = {}, options) {
-  const response = await fetch(`${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme-summary`, {
+  const response = await fetchApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme-summary`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ branch, commitSha, content }),
@@ -185,8 +227,8 @@ export async function fetchReadmeSummary(owner, repo, { branch = "", commitSha =
 }
 
 export async function fetchChatStatus(owner, repo, branch, { retry = false } = {}) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/status${queryString({ branch, retry: retry ? "1" : "" })}`
+  const response = await fetchApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/status${queryString({ branch, retry: retry ? "1" : "" })}`
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to read repository index status");
@@ -194,8 +236,8 @@ export async function fetchChatStatus(owner, repo, branch, { retry = false } = {
 }
 
 export async function fetchChatConversations(owner, repo, branch) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations${queryString({ branch })}`
+  const response = await fetchApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations${queryString({ branch })}`
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to load conversations");
@@ -203,8 +245,8 @@ export async function fetchChatConversations(owner, repo, branch) {
 }
 
 export async function fetchChatConversation(owner, repo, conversationId) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/repos/chat/${encodeURIComponent(conversationId)}${queryString({ owner, repo })}`
+  const response = await fetchApi(
+    `/api/repos/chat/${encodeURIComponent(conversationId)}${queryString({ owner, repo })}`
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to load conversation");
@@ -212,8 +254,8 @@ export async function fetchChatConversation(owner, repo, conversationId) {
 }
 
 export async function renameChatConversation(owner, repo, branch, conversationId, title) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}`,
+  const response = await fetchApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}`,
     {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -226,8 +268,8 @@ export async function renameChatConversation(owner, repo, branch, conversationId
 }
 
 export async function deleteChatConversation(owner, repo, branch, conversationId) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}${queryString({ branch })}`,
+  const response = await fetchApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}${queryString({ branch })}`,
     { method: "DELETE" }
   );
   const payload = await response.json().catch(() => null);
@@ -241,8 +283,8 @@ export async function streamChatMessage(
   { branch, question, conversationId = "", sessionId = "", context = {} },
   { onToken, onStatus, onDone, signal } = {}
 ) {
-  const response = await fetch(
-    `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/stream`,
+  const response = await fetchApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/stream`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },

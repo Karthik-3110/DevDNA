@@ -248,6 +248,11 @@ The current public deployment is hosted on Render:
 
 **https://devdna-r9c6.onrender.com**
 
+Backend API URLs (the frontend tries them in this order and falls back to the next one when a backend is unreachable or returns a 502/503/504 response):
+
+- Primary: https://devdna-1.onrender.com
+- Fallback (old backend, kept): https://devdna.onrender.com
+
 For a new or updated deployment:
 
 1. Connect the Git repository to Render.
