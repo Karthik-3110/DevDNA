@@ -551,6 +551,12 @@ async function pollStaleEntities() {
     const userCutoff = new Date(now - PROFILE_POLL_MS);
     const activeCutoff = new Date(now - require("../config/sync").ACTIVE_WINDOW_MS);
 
+    // Projections are load-bearing for bandwidth: this poll runs hourly for
+    // the lifetime of the process, and User documents embed the full
+    // repositories array + activity calendar. Only the fields the enqueue
+    // loop below actually reads are fetched, so an idle poll transfers
+    // bytes rather than whole profile documents. Sorting/filtering still
+    // happens server-side on the unprojected fields.
     const [staleUsers, dueBranches] = await Promise.all([
       User.find({
         $or: [{ lastSyncedAt: { $lt: userCutoff } }, { lastSyncedAt: { $exists: false } }],
@@ -558,6 +564,7 @@ async function pollStaleEntities() {
       })
         .sort({ lastSyncedAt: 1 })
         .limit(MAX_POLL_BATCH)
+        .select("login githubUsername")
         .lean(),
       RepositorySyncState.find({
         lastAccessedAt: { $gte: activeCutoff },
@@ -582,6 +589,7 @@ async function pollStaleEntities() {
       })
         .sort({ nextSyncAt: 1 })
         .limit(MAX_POLL_BATCH)
+        .select("owner repository branch")
         .lean(),
     ]);
 

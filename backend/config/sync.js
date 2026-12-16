@@ -11,6 +11,16 @@ function positiveNumber(rawValue, fallback) {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+function hourOfDay(rawValue, fallback) {
+  const value = Number(rawValue);
+  return Number.isInteger(value) && value >= 0 && value <= 23 ? value : fallback;
+}
+
+function backoffFactor(rawValue, fallback) {
+  const value = Number(rawValue);
+  return Number.isFinite(value) && value > 1 ? value : fallback;
+}
+
 const syncIntervalHours = positiveNumber(process.env.REPO_SYNC_INTERVAL_HOURS, 24);
 const activeWindowDays = positiveNumber(process.env.REPO_ACTIVE_WINDOW_DAYS, 30);
 const openCheckMinutes = positiveNumber(process.env.REPO_OPEN_CHECK_MINUTES, 15);
@@ -26,7 +36,25 @@ module.exports = {
   OPEN_CHECK_MIN_INTERVAL_MS: openCheckMinutes * MINUTE_MS,
   // How often the durable scheduler scans for due repositories. This is not
   // the synchronization interval; it only controls how often work is queued.
-  SCHEDULER_POLL_MS: positiveNumber(process.env.GITHUB_SYNC_POLL_MS, 15 * MINUTE_MS),
+  // Hourly is far more frequent than the 24h sync interval it feeds, and due
+  // work is discovered within one poll either way (nextSyncAt is advanced on
+  // enqueue, so extra polls never re-queue the same cycle).
+  SCHEDULER_POLL_MS: positiveNumber(process.env.GITHUB_SYNC_POLL_MS, 60 * MINUTE_MS),
+  // Adaptive idle backoff for the durable job claim loop. After activity the
+  // loop polls at the minimum delay; while claimJob keeps returning nothing
+  // the delay grows by the backoff factor (with jitter, applied in
+  // backgroundJobService) up to the maximum, then stays there. Enqueueing a
+  // job resets the delay to the minimum and kicks a claim immediately.
+  JOB_CLAIM_MIN_IDLE_MS: positiveNumber(process.env.BACKGROUND_JOB_POLL_MIN_MS, 10 * 1000),
+  JOB_CLAIM_MAX_IDLE_MS: positiveNumber(process.env.BACKGROUND_JOB_POLL_MAX_MS, 5 * MINUTE_MS),
+  JOB_CLAIM_BACKOFF_FACTOR: backoffFactor(process.env.BACKGROUND_JOB_POLL_BACKOFF_FACTOR, 1.75),
+  // Optional quiet-hours window (UTC hours, [start, end) semantics; start >
+  // end wraps past midnight; start === end means empty/disabled). Default
+  // OFF. When enabled, only timer-driven background polling pauses inside
+  // the window; enqueue-triggered (user-initiated) work still runs at once.
+  QUIET_HOURS_ENABLED: process.env.QUIET_HOURS_ENABLED === "true",
+  QUIET_HOURS_START_UTC: hourOfDay(process.env.QUIET_HOURS_START_UTC, 0),
+  QUIET_HOURS_END_UTC: hourOfDay(process.env.QUIET_HOURS_END_UTC, 6),
   // Lease held by a worker while it processes a durable job.
   JOB_LOCK_MS: positiveNumber(process.env.SYNC_JOB_LOCK_MS, 5 * MINUTE_MS),
   // Lease held while one worker mutates a repository branch snapshot.

@@ -249,16 +249,26 @@ async function indexRepository(owner, repository, branch, force = false, request
       });
 
       const embeddingModel = getEmbeddingModel();
+      // Reuse covers the same commit (re-index) and any earlier commit whose
+      // chunk content is unchanged: snapshot publishing already reuses blob
+      // storage for unchanged files, so most chunks keep their contentHash
+      // across commits and re-embedding them would only repeat identical
+      // Gemini embedContent calls. Candidates from other commits are
+      // restricted to hashes this index actually needs.
+      const neededHashes = [...new Set(documents.map((doc) => doc.contentHash))];
       const previous = isDatabaseConnected()
-        ? await RepositoryChunk.find({ ...repoQuery(owner, repository, branch), commitSha }).lean()
+        ? await RepositoryChunk.find({
+            ...repoQuery(owner, repository, branch),
+            $or: [{ commitSha }, { contentHash: { $in: neededHashes } }],
+          }).lean()
         : (memories.get(`${key}:${commitSha}`) || []);
-      const byIdentity = new Map(previous.map((item) => [`${item.path}:${item.chunkIndex}`, item]));
+      const byIdentity = new Map(previous.map((item) => [`${item.path}:${item.chunkIndex}:${item.contentHash}`, item]));
 
       const indexed = new Array(documents.length);
       const toEmbed = [];
       for (let i = 0; i < documents.length; i += 1) {
         const doc = documents[i];
-        const old = byIdentity.get(`${doc.path}:${doc.chunkIndex}`);
+        const old = byIdentity.get(`${doc.path}:${doc.chunkIndex}:${doc.contentHash}`);
         const canReuse =
           old?.contentHash === doc.contentHash &&
           old?.embeddingModel === embeddingModel &&

@@ -14,6 +14,8 @@ services:
         value: https://devdna-r9c6.onrender.com
       - key: MONGO_URI
         sync: false
+      - key: MONGO_HEARTBEAT_FREQUENCY_MS
+        value: 60000
       - key: GITHUB_TOKEN
         sync: false
       - key: GITHUB_WEBHOOK_SECRET
@@ -25,7 +27,19 @@ services:
       - key: REPO_OPEN_CHECK_MINUTES
         value: 15
       - key: GITHUB_SYNC_POLL_MS
-        value: 900000
+        value: 3600000
+      - key: BACKGROUND_JOB_POLL_MIN_MS
+        value: 10000
+      - key: BACKGROUND_JOB_POLL_MAX_MS
+        value: 300000
+      - key: BACKGROUND_JOB_POLL_BACKOFF_FACTOR
+        value: 1.75
+      - key: QUIET_HOURS_ENABLED
+        value: "false"
+      - key: QUIET_HOURS_START_UTC
+        value: 0
+      - key: QUIET_HOURS_END_UTC
+        value: 6
       - key: SYNC_SCHEDULER_BATCH
         value: 5
       - key: SYNC_MAX_ATTEMPTS
