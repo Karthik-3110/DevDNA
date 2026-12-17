@@ -377,12 +377,14 @@ export default function RepositoryPage() {
 
   const [syncInfo, setSyncInfo] = useState(null);
   const [syncBusy, setSyncBusy] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
   const [pollNonce, setPollNonce] = useState(0);
   const [justUpdatedAt, setJustUpdatedAt] = useState(0);
   const branchRef = useRef("");
   const repositoryKeyRef = useRef("");
   const lastReloadedCommitRef = useRef("");
+  const activeCommitShaRef = useRef("");
+  const manualRefreshRef = useRef(false);
+  const selectedPathRef = useRef("");
 
   const [directoryEntries, setDirectoryEntries] =
     useState({});
@@ -552,6 +554,7 @@ export default function RepositoryPage() {
           "";
 
         setRepository(nextRepository);
+        activeCommitShaRef.current = nextRepository?.activeCommitSHA || "";
         setSyncInfo(nextRepository.sync || null);
         setBranches(nextBranches);
         setBranch(initialBranch);
@@ -593,10 +596,52 @@ export default function RepositoryPage() {
   }, [
     owner,
     repo,
-    refreshKey,
     loadDirectory,
     loadReadme,
   ]);
+
+  // Keep refs in sync so silent background refreshes can read the latest
+  // branch, commit SHA, and selected file without re-triggering effects.
+  useEffect(() => {
+    activeCommitShaRef.current = repository?.activeCommitSHA || "";
+  }, [repository?.activeCommitSHA]);
+
+  useEffect(() => {
+    selectedPathRef.current = selectedPath;
+  }, [selectedPath]);
+
+  const silentRefreshBranchData = useCallback(
+    async ({ commitChanged = false } = {}) => {
+      const currentBranch = branchRef.current;
+      clearGitHubClientCache(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
+      try {
+        const [nextRepository, nextBranches] = await Promise.all([
+          fetchRepository(owner, repo, { force: true }),
+          fetchBranches(owner, repo, { force: true }),
+        ]);
+        setRepository(nextRepository);
+        activeCommitShaRef.current = nextRepository?.activeCommitSHA || "";
+        setBranches(nextBranches);
+
+        if (commitChanged && currentBranch) {
+          setFileCache({});
+          const rootItems = await loadDirectory("", currentBranch);
+          await loadReadme(rootItems, currentBranch);
+          const openPath = selectedPathRef.current;
+          if (openPath) {
+            const nextFile = await fetchRepositoryContents(owner, repo, openPath, currentBranch, { force: true }).catch(() => null);
+            if (nextFile) {
+              setFileResult(nextFile);
+              setFileCache({ [`${currentBranch}:${openPath}`]: nextFile });
+            }
+          }
+        }
+      } catch {
+        // Keep existing cached repository data visible if a silent refresh fails.
+      }
+    },
+    [owner, repo, loadDirectory, loadReadme]
+  );
 
   /* =======================================================
      CHANGE BRANCH
@@ -665,26 +710,34 @@ export default function RepositoryPage() {
 
         // Terminal state reached.
         const newActiveCommit = status.activeCommitSHA || "";
-        const displayedCommit = repository?.activeCommitSHA || "";
-        const commitChanged =
+        const displayedCommit = activeCommitShaRef.current || "";
+        const commitChanged = Boolean(
           status.syncStatus === "ready" &&
           newActiveCommit &&
           displayedCommit &&
           newActiveCommit !== displayedCommit &&
-          lastReloadedCommitRef.current !== newActiveCommit;
+          lastReloadedCommitRef.current !== newActiveCommit
+        );
         if (commitChanged) lastReloadedCommitRef.current = newActiveCommit;
 
         if (wasActive) {
-          // A refresh we were watching just finished: reload the displayed
-          // data once and show the completion state, then stop polling.
+          // Only reload repository data when commits actually changed or the
+          // user explicitly triggered a manual refresh. Unchanged SHA checks
+          // finish silently without resetting UI state or showing "Updated just now".
           wasActive = false;
-          if (status.syncStatus === "ready") {
+          const isManual = manualRefreshRef.current;
+          manualRefreshRef.current = false;
+
+          if (!commitChanged && !isManual) {
+            return;
+          }
+
+          if (status.syncStatus === "ready" && commitChanged) {
             setJustUpdatedAt(Date.now());
             if (justTimer) window.clearTimeout(justTimer);
             justTimer = window.setTimeout(() => setJustUpdatedAt(0), 10_000);
           }
-          clearGitHubClientCache(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
-          setRefreshKey((value) => value + 1);
+          void silentRefreshBranchData({ commitChanged });
           return;
         }
 
@@ -711,11 +764,12 @@ export default function RepositoryPage() {
     // syncInfo.status is intentionally read only to pick the first delay; the
     // effect must not restart every time the poll updates the status.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, repo, branch, repository?.activeCommitSHA, pollNonce]);
+  }, [owner, repo, branch, pollNonce, silentRefreshBranchData]);
 
   async function handleRefresh() {
     if (syncBusy) return;
     setSyncBusy(true);
+    manualRefreshRef.current = true;
     try {
       const result = await requestRepositorySync(owner, repo, branch);
       setSyncInfo((previous) => ({
@@ -724,6 +778,7 @@ export default function RepositoryPage() {
         syncStatus: result.syncStatus || (result.queued || result.running ? "queued" : "ready"),
       }));
     } catch (refreshError) {
+      manualRefreshRef.current = false;
       const codeToStatus = {
         authentication_failed: "unauthorized",
         access_denied: "unauthorized",
