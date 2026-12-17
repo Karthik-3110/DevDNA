@@ -31,11 +31,54 @@ const API_BASE_URLS = isLocalBrowser
 // cannot retry against a fallback.
 const API_BASE_URL = API_BASE_URLS[0];
 
+const ATTEMPT_TIMEOUT_MS = 18_000;
+const COLD_START_DEADLINE_MS = 75_000;
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS = 8_000;
+
 function isRetryableResponse(response) {
   // Gateway/unavailable responses, e.g. a suspended or cold-starting Render
   // service. Real API errors (4xx, or a 500 with an error payload) from a
   // reachable backend are returned as-is instead of being retried elsewhere.
   return response.status === 502 || response.status === 503 || response.status === 504;
+}
+
+export function isRetryableError(error, callerSignal) {
+  if (callerSignal?.aborted) return false;
+  if (!error) return false;
+  if (error.retryable === true) return true;
+  if (error.response?.status) return isRetryableResponse({ status: error.response.status });
+  if (error.name === "AbortError") return true;
+  return error instanceof TypeError || /network|failed to fetch|load failed|timed out/i.test(String(error.message || ""));
+}
+
+export function computeRetryDelayMs(attempt, remainingMs, random = Math.random) {
+  if (remainingMs <= 0) return 0;
+  const base = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * (2 ** Math.max(0, attempt)));
+  const jitter = Math.floor(random() * 500);
+  return Math.min(remainingMs, base + jitter);
+}
+
+function createAbortError() {
+  const error = new Error("Aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+function sleepWithAbort(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      reject(createAbortError());
+    };
+    const timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
 }
 
 async function fetchApi(pathname, init = {}) {
@@ -75,38 +118,76 @@ function cachePayload(key, payload, duration) { responseCache.set(key, { payload
 export const repositoryDownloadUrl = (owner, repo, kind, parameters = {}) =>
   `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/download${kind ? `/${kind}` : ""}${queryString(parameters)}`;
 
-async function requestApi(pathname, { signal, force = false } = {}) {
+async function requestApi(pathname, { signal, force = false, onStatus, retryOnColdStart = true } = {}) {
   const key = pathname;
   const cached = responseCache.get(key);
   if (!force && cached?.freshUntil > Date.now()) return cached.payload;
-  if (!force && inFlight.has(key)) return inFlight.get(key);
+  if (!force && !signal && inFlight.has(key)) return inFlight.get(key);
 
-  const timeoutController = new AbortController();
-  const timeout = window.setTimeout(() => timeoutController.abort(), 15_000);
-  const requestSignal = signal && typeof AbortSignal.any === "function"
-    ? AbortSignal.any([signal, timeoutController.signal])
-    : timeoutController.signal;
-  const request = fetchApi(pathname, { signal: requestSignal })
-    .then(async (response) => {
-      const payload = await response.json().catch(() => null);
-      if (!response.ok) {
-        const error = new Error(payload?.message || "Request failed");
-        error.response = { status: response.status, data: payload };
-        error.retryAt = payload?.retryAt || "";
+  const deadlineAt = Date.now() + (retryOnColdStart ? COLD_START_DEADLINE_MS : ATTEMPT_TIMEOUT_MS);
+
+  const run = async () => {
+    let attempt = 0;
+    while (true) {
+      if (signal?.aborted) throw createAbortError();
+      const remainingMs = deadlineAt - Date.now();
+      const attemptTimeoutMs = Math.max(1_000, Math.min(ATTEMPT_TIMEOUT_MS, remainingMs));
+      const timeoutController = new AbortController();
+      const timeout = globalThis.setTimeout(() => timeoutController.abort(), attemptTimeoutMs);
+      const requestSignal = signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([signal, timeoutController.signal])
+        : timeoutController.signal;
+
+      try {
+        const response = await fetchApi(pathname, { signal: requestSignal });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) {
+          const error = new Error(payload?.message || "Request failed");
+          error.response = { status: response.status, data: payload };
+          error.retryAt = payload?.retryAt || "";
+          error.retryable = isRetryableResponse(response);
+          throw error;
+        }
+        cachePayload(key, payload, cacheDuration(pathname));
+        return payload;
+      } catch (error) {
+        const canRetry =
+          retryOnColdStart &&
+          !signal?.aborted &&
+          isRetryableError(error, signal) &&
+          Date.now() < deadlineAt - 500;
+
+        if (canRetry) {
+          const delayMs = computeRetryDelayMs(attempt, deadlineAt - Date.now());
+          if (delayMs > 0) {
+            onStatus?.({
+              phase: "waking",
+              attempt: attempt + 1,
+              message: "Waking up DevDNA server... This may take a moment.",
+            });
+            attempt += 1;
+            await sleepWithAbort(delayMs, signal);
+            continue;
+          }
+        }
+
+        if (!force && cached?.staleUntil > Date.now() && !signal?.aborted) {
+          return markStale(cached.payload);
+        }
+        if (error?.name === "AbortError" && timeoutController.signal.aborted && !signal?.aborted) {
+          throw new Error("The DevDNA server took too long to wake up. Please try again.");
+        }
         throw error;
+      } finally {
+        globalThis.clearTimeout(timeout);
       }
-      cachePayload(key, payload, cacheDuration(pathname));
-      return payload;
-    })
-    .catch((error) => {
-      // Stale data keeps navigation usable while the backend is waiting for a
-      // GitHub reset; it is explicitly marked for consumers that display it.
-      if (!force && cached?.staleUntil > Date.now() && error.name !== "AbortError") return markStale(cached.payload);
-      if (error.name === "AbortError" && timeoutController.signal.aborted) throw new Error("The backend request timed out. Please try again.");
-      throw error;
-    })
-    .finally(() => { window.clearTimeout(timeout); inFlight.delete(key); });
-  inFlight.set(key, request);
+    }
+  };
+
+  const request = run().finally(() => {
+    if (inFlight.get(key) === request) inFlight.delete(key);
+  });
+  if (!signal && !force) inFlight.set(key, request);
   return request;
 }
 

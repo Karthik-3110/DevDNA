@@ -50,7 +50,7 @@ function useMounted() {
   return mounted;
 }
 
-function useInView(threshold = 0.12) {
+function useInView() {
   const ref = useRef(null);
   const [inView, setInView] = useState(false);
   useEffect(() => {
@@ -67,11 +67,11 @@ function useInView(threshold = 0.12) {
           observer.disconnect();
         }
       },
-      { threshold }
+      { threshold: 0, rootMargin: "0px 0px -6% 0px" }
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [threshold]);
+  }, []);
   return [ref, inView];
 }
 
@@ -203,6 +203,7 @@ export default function DashboardPage() {
   const [profile, setProfile] = useState(null);
   const [repositories, setRepositories] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMessage, setLoadingMessage] = useState("Connecting to DevDNA...");
   const [repositoriesLoading, setRepositoriesLoading] = useState(true);
   const [error, setError] = useState("");
   const [repositoriesError, setRepositoriesError] = useState("");
@@ -270,16 +271,23 @@ export default function DashboardPage() {
 
   useEffect(() => {
     let live = true;
+    const controller = new AbortController();
     setLoading(true);
+    setLoadingMessage("Loading GitHub profile...");
     setError("");
     setProfile(null);
 
-    fetchProfileCard(selectedUser)
+    fetchProfileCard(selectedUser, {
+      signal: controller.signal,
+      onStatus: (status) => {
+        if (live && status?.message) setLoadingMessage(status.message);
+      },
+    })
       .then((data) => {
         if (live) setProfile(data);
       })
       .catch((loadError) => {
-        if (live) {
+        if (live && loadError?.name !== "AbortError") {
           setError(
             getProfileErrorMessage(
               loadError,
@@ -294,21 +302,23 @@ export default function DashboardPage() {
 
     return () => {
       live = false;
+      controller.abort();
     };
   }, [selectedUser]);
 
   useEffect(() => {
     let live = true;
+    const controller = new AbortController();
     setRepositoriesLoading(true);
     setRepositoriesError("");
     setRepositories([]);
 
-    fetchRepositories(selectedUser)
+    fetchRepositories(selectedUser, { signal: controller.signal })
       .then((data) => {
         if (live) setRepositories(Array.isArray(data) ? data : []);
       })
       .catch((loadError) => {
-        if (live) {
+        if (live && loadError?.name !== "AbortError") {
           setRepositoriesError(
             getProfileErrorMessage(
               loadError,
@@ -323,6 +333,7 @@ export default function DashboardPage() {
 
     return () => {
       live = false;
+      controller.abort();
     };
   }, [selectedUser]);
 
@@ -453,7 +464,7 @@ export default function DashboardPage() {
             />
 
             {/* key remounts the section so every tab change plays its entrance */}
-            {loading ? <DashboardLoading /> : <Enter key={activeSection}>{content}</Enter>}
+            {loading ? <DashboardLoading message={loadingMessage} /> : <Enter key={activeSection}>{content}</Enter>}
           </main>
         </div>
       </div>
@@ -590,9 +601,13 @@ function PageHeader({
   );
 }
 
-function DashboardLoading() {
+function DashboardLoading({ message = "Connecting to DevDNA..." }) {
   return (
     <div className="space-y-5">
+      <div className="flex items-center gap-3 rounded-xl border border-[#dbe9f8] bg-white px-4 py-3 text-xs font-semibold text-[#08152f] shadow-sm">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-[#2563EB]" aria-hidden="true" />
+        <span>{message}</span>
+      </div>
       <Skeleton className="h-40 rounded-2xl" />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[1, 2, 3, 4].map((item) => (
@@ -826,7 +841,7 @@ function StatCard({ icon: Icon, label, value, index }) {
 function ProgressBar({ value, color = "blue", delay = 0 }) {
   const percentage = Math.max(0, Math.min(100, number(value)));
   const [width, setWidth] = useState(0);
-  const [ref, inView] = useInView(0.2);
+  const [ref, inView] = useInView();
 
   useEffect(() => {
     if (!inView) return undefined;
@@ -925,7 +940,7 @@ function LanguageSummary({ profile }) {
     .map((item) => ({ ...item, percentage: number(item.percentage) }))
     .filter((item) => item.name && item.percentage > 0);
   const [activeLanguage, setActiveLanguage] = useState(null);
-  const [chartRef, chartInView] = useInView(0.2);
+  const [chartRef, chartInView] = useInView();
   const activeItem = data.find((item) => item.name === activeLanguage);
   const displayedShare = data.reduce((sum, item) => sum + item.percentage, 0);
 

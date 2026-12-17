@@ -16,6 +16,7 @@ const {
 let timer;
 let pollTimer;
 let workerStarted = false;
+const wakeTimers = new Set();
 // Adaptive idle backoff state for the claim loop: the delay to use for the
 // next scheduled poll after an idle poll. Grows while the queue is empty,
 // resets to the minimum on activity, and never exceeds the configured cap.
@@ -85,6 +86,7 @@ function scheduleClaimPoll(delayMs) {
 // the quiet-hours window; direct processJobs() calls from enqueueJob are
 // unaffected, so user-triggered work stays immediate.
 async function pollOnce() {
+  if (!workerStarted) return;
   let outcome;
   if (isInQuietWindow()) {
     outcome = { processed: 0, idle: true, skipped: "quiet-hours" };
@@ -95,6 +97,7 @@ async function pollOnce() {
       outcome = { processed: 0, idle: false, skipped: "error" };
     }
   }
+  if (!workerStarted) return;
   const { delayMs, nextDelayMs } = claimDelayAfterPoll(outcome, idleDelayMs);
   idleDelayMs = nextDelayMs;
   scheduleClaimPoll(delayMs);
@@ -284,7 +287,11 @@ async function processJobs() {
           // Wake a worker promptly when the deferral expires instead of
           // waiting for the next claim poll (which may be backed off).
           const wakeDelay = Math.max(0, new Date(result.deferredUntil).getTime() - Date.now());
-          const wake = setTimeout(() => void processJobs(), wakeDelay);
+          const wake = setTimeout(() => {
+            wakeTimers.delete(wake);
+            if (workerStarted) void processJobs();
+          }, wakeDelay);
+          wakeTimers.add(wake);
           wake.unref();
           continue;
         }
@@ -331,14 +338,6 @@ function startBackgroundWorker() {
     // Claim immediately to recover jobs pending at startup, then follow the
     // adaptive idle backoff instead of a fixed interval (see pollOnce).
     void pollOnce();
-
-    // Recover jobs that were pending when the process restarted, and start the
-    // durable scheduler without waiting a full poll interval.
-    const kickoff = setTimeout(() => {
-      if (isInQuietWindow()) return;
-      void require("./githubSyncService").pollStaleEntities().catch(() => null);
-    }, 5_000);
-    kickoff.unref();
   }
   if (!pollTimer) {
     pollTimer = setInterval(() => {
@@ -359,6 +358,10 @@ function stopBackgroundWorker() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  for (const wake of wakeTimers) {
+    clearTimeout(wake);
+  }
+  wakeTimers.clear();
   resetIdleBackoff();
 }
 

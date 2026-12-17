@@ -1,23 +1,40 @@
+const SERVER_BOOT_STARTED_AT = Date.now();
 require("dotenv").config();
 
+const crypto = require("crypto");
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
-const { connectDB, isDatabaseConnected } = require("./config/db");
+const { connectDB, cancelDatabaseRetry, isDatabaseConnected } = require("./config/db");
 const userRoutes = require("./routes/userRoutes");
 const repositoryRoutes = require("./routes/repositoryRoutes");
 const webhookRoutes = require("./routes/webhookRoutes");
 const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubService");
-const { startBackgroundWorker } = require("./services/backgroundJobService");
+const { startBackgroundWorker, stopBackgroundWorker } = require("./services/backgroundJobService");
+const { logTiming } = require("./utils/timing");
 
 const app = express();
 app.disable("x-powered-by");
 const PORT = process.env.PORT || 5000;
 
-app.use((_request, response, next) => {
+app.use((request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("X-Frame-Options", "SAMEORIGIN");
   response.setHeader("Referrer-Policy", "no-referrer");
+  const requestId = crypto.randomUUID();
+  request.requestId = requestId;
+  response.setHeader("X-Request-Id", requestId);
+  const startedAt = Date.now();
+  response.on("finish", () => {
+    if (request.path.startsWith("/api/")) {
+      logTiming("http-request", startedAt, {
+        id: requestId,
+        method: request.method,
+        path: request.path,
+        status: response.statusCode,
+      });
+    }
+  });
   next();
 });
 
@@ -107,11 +124,19 @@ app.use("/api/repos", repositoryRoutes);
 app.use("/api/webhooks", webhookRoutes);
 
 const server = app.listen(PORT, () => {
+  logTiming("server-startup", SERVER_BOOT_STARTED_AT, { port: PORT });
   console.log(`Server running on http://localhost:${PORT}`);
 });
 
+let shuttingDown = false;
+
 function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   console.log(`Received ${signal}; shutting down gracefully...`);
+  cancelDatabaseRetry();
+  stopBackgroundWorker();
+  server.closeIdleConnections?.();
   server.close(async () => {
     try {
       if (mongoose.connection.readyState !== 0) {

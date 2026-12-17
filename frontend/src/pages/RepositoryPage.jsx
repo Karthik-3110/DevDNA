@@ -372,6 +372,7 @@ export default function RepositoryPage() {
   }, [activeTab, owner, repo]);
 
   const [loading, setLoading] = useState(true);
+  const [loadingMessage, setLoadingMessage] = useState("Loading repository...");
   const [error, setError] = useState("");
 
   const [syncInfo, setSyncInfo] = useState(null);
@@ -512,9 +513,11 @@ export default function RepositoryPage() {
 
   useEffect(() => {
     let live = true;
+    const controller = new AbortController();
 
     async function load() {
       setLoading(true);
+      setLoadingMessage("Loading repository...");
       setError("");
 
       setDirectoryEntries({});
@@ -525,12 +528,15 @@ export default function RepositoryPage() {
       setReadme(null);
 
       try {
+        const onStatus = (status) => {
+          if (live && status?.message) setLoadingMessage(status.message);
+        };
         const [
           nextRepository,
           nextBranches,
         ] = await Promise.all([
-          fetchRepository(owner, repo),
-          fetchBranches(owner, repo),
+          fetchRepository(owner, repo, { signal: controller.signal, onStatus }),
+          fetchBranches(owner, repo, { signal: controller.signal }),
         ]);
 
         if (!live) return;
@@ -552,13 +558,9 @@ export default function RepositoryPage() {
         branchRef.current = initialBranch;
 
         if (initialBranch) {
-          // Parallelize initial root directory and README candidate search
-          const rootPromise = loadDirectory("", initialBranch);
-
-          // Pre-warm architecture cache in the background right on repo entry
-          fetchRepositoryArchitecture(owner, repo, initialBranch).catch(() => { });
-
-          const rootItems = await rootPromise;
+          // Load root directory first, then README; architecture analysis
+          // loads on demand when the Architecture tab is opened.
+          const rootItems = await loadDirectory("", initialBranch);
           if (live) {
             await loadReadme(
               rootItems,
@@ -567,7 +569,7 @@ export default function RepositoryPage() {
           }
         }
       } catch (loadError) {
-        if (live) {
+        if (live && loadError?.name !== "AbortError") {
           setError(
             getProfileErrorMessage(
               loadError,
@@ -586,6 +588,7 @@ export default function RepositoryPage() {
 
     return () => {
       live = false;
+      controller.abort();
     };
   }, [
     owner,
@@ -823,6 +826,10 @@ export default function RepositoryPage() {
       <SiteLayout showFooter={false}>
         <main className="min-h-[calc(100vh-73px)] bg-[#F4F8FC]">
           <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+            <div className="mb-4 flex items-center gap-3 rounded-xl border border-[#dbe9f8] bg-white px-4 py-3 text-xs font-semibold text-[#08152f] shadow-sm">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-[#2563EB]" aria-hidden="true" />
+              <span>{loadingMessage}</span>
+            </div>
             <Skeleton className="h-56 rounded-[28px]" />
 
             <div className="mt-6 grid gap-5 lg:grid-cols-[300px_1fr]">
@@ -1660,6 +1667,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
   const [filters, setFilters] = useState(() => ({ branch: branch || "", contributor: "", since: inputDate(364), until: inputDate(), page: 1 }));
   const [activity, setActivity] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMessage, setLoadingMessage] = useState("Loading repository...");
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [expanded, setExpanded] = useState(new Set());

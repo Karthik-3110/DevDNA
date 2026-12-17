@@ -10,7 +10,8 @@ const {
 } = require("../services/githubService");
 const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
-const { scheduleProfileRefresh } = require("./userController");
+const { scheduleProfileRefresh, getInFlightProfilePromise } = require("./userController");
+const { logTiming } = require("../utils/timing");
 const {
   queueSnapshot,
   getSnapshotStatus,
@@ -312,14 +313,34 @@ async function collectFolderFiles(owner, repo, folderPath, ref) {
 }
 
 async function getUserRepositories(request, response) {
+  const startedAt = Date.now();
   try {
     requirePersistentCache();
     const username = requireSegment(request.params.username, "username", /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/);
-    const cachedUser = isDatabaseConnected() ? await User.findOne({ githubUsername: username.toLowerCase() }).lean() : null;
+    const loadCachedRepos = () =>
+      isDatabaseConnected()
+        ? User.findOne({ githubUsername: username.toLowerCase() }).select("repositories fetchedAt").lean()
+        : Promise.resolve(null);
+
+    let cachedUser = await loadCachedRepos();
+    if (!cachedUser) {
+      // Coalesce with an in-flight profile fetch so an uncached dashboard load
+      // does not paginate /users/:username/repos twice in parallel.
+      const pendingProfile = getInFlightProfilePromise(username);
+      if (pendingProfile) {
+        await pendingProfile.catch(() => null);
+        cachedUser = await loadCachedRepos();
+      }
+    }
+
     const fetchedAt = new Date(cachedUser?.fetchedAt || 0).getTime();
     if (cachedUser && Array.isArray(cachedUser.repositories)) {
       const fresh = Date.now() - fetchedAt < 12 * 60 * 60 * 1000;
       if (!fresh) scheduleProfileRefresh(username);
+      if (fresh) {
+        response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      }
+      logTiming("user-repos-endpoint", startedAt, { id: request.requestId, source: fresh ? "cache-fresh" : "cache-stale", count: cachedUser.repositories.length });
       return response.json({ repositories: cachedUser.repositories.map(serializeRepository), cache: { stale: !fresh, status: fresh ? "cached" : "syncing", fetchedAt: cachedUser.fetchedAt } });
     }
     const repositories = [];

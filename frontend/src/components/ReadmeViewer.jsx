@@ -10,7 +10,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { cloneElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { fetchReadmeSummary } from "../lib/githubApi";
 import { EmptyState, Skeleton } from "./UIStates";
@@ -33,7 +33,7 @@ function useMounted() {
   return mounted;
 }
 
-function useInView(threshold = 0) {
+function useInView() {
   const ref = useRef(null);
   const [inView, setInView] = useState(false);
   useEffect(() => {
@@ -50,11 +50,11 @@ function useInView(threshold = 0) {
           observer.disconnect();
         }
       },
-      { threshold }
+      { threshold: 0, rootMargin: "0px 0px -6% 0px" }
     );
     observer.observe(node);
     return () => observer.disconnect();
-  }, [threshold]);
+  }, []);
   return [ref, inView];
 }
 
@@ -99,7 +99,6 @@ function resolveMarkdownUrl(value, baseUrl, raw = false) {
 
   // Allow only safe URL protocols.
   if (/^(https?:|mailto:|#)/i.test(value)) return value;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return "";
 
   if (!baseUrl) return value;
 
@@ -191,7 +190,7 @@ function Markdown({ content, baseUrl, animate = true }) {
         {node}
       </Enter>
     ) : (
-      cloneElement(node, { key })
+      node
     );
 
   const nodes = [];

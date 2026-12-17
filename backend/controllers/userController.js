@@ -2,6 +2,7 @@ const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
 const { githubRequest, getGitHubErrorPayload, isStaleGitHubData, requirePersistentCache, getCachedDerived, cacheDerived } = require("../services/githubService");
 const { mongoWriteLog } = require("../utils/mongoWriteLogger");
+const { logTiming } = require("../utils/timing");
 const {
   getActivityScore,
   createEmptyActivityCalendar,
@@ -10,7 +11,7 @@ const {
   getTopSkill,
 } = require("../utils/analyzer");
 
-const CACHE_DURATION_MS = 60 * 1000;
+const CACHE_DURATION_MS = 12 * 60 * 60 * 1000;
 const STALE_DURATION_MS = 48 * 60 * 60 * 1000;
 const profileInFlight = new Map();
 const uncachedSearchBuckets = new Map();
@@ -116,7 +117,8 @@ async function getStoredUser(username) {
     return null;
   }
 
-  return User.findOne({ githubUsername: normalizeUsername(username) }).lean();
+  // Exclude the embedded repositories array so profile reads stay lightweight.
+  return User.findOne({ githubUsername: normalizeUsername(username) }).select("-repositories").lean();
 }
 
 async function saveUser(username, profile, repositories = [], syncStatus = "updated", lastSyncError = "") {
@@ -179,17 +181,22 @@ async function getUserProfile(request, response) {
   }
 
   const refresh = String(request.query.refresh || "").toLowerCase() === "true";
+  const startedAt = Date.now();
   let storedUser = null;
 
   try {
     requirePersistentCache();
     // A manual refresh deliberately skips the cache read and always calls GitHub.
     if (!refresh) {
+      const cacheStartedAt = Date.now();
       storedUser = await getStoredUser(username);
+      logTiming("profile-cache-lookup", cacheStartedAt, { id: request.requestId, hit: Boolean(storedUser) });
     }
 
     // Fresh profile metadata is served for twelve hours.
     if (storedUser && isCacheFresh(storedUser)) {
+      response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      logTiming("profile-endpoint", startedAt, { id: request.requestId, source: "cache-fresh" });
       return response.json({ ...profileFromStoredUser(storedUser), cache: { stale: false, status: "cached", fetchedAt: storedUser.fetchedAt || storedUser.updatedAt } });
     }
     if (!storedUser && !allowUncachedSearch(String(request.ip || request.socket?.remoteAddress || "unknown"))) {
@@ -198,9 +205,16 @@ async function getUserProfile(request, response) {
     if (storedUser && !refresh && Date.now() - new Date(storedUser.fetchedAt || storedUser.updatedAt).getTime() < STALE_DURATION_MS) {
       scheduleProfileRefresh(username);
       const status = storedUser.syncStatus === "failed" ? "failed" : "syncing";
+      response.setHeader?.("Cache-Control", "private, no-store");
+      logTiming("profile-endpoint", startedAt, { id: request.requestId, source: "cache-stale" });
       return response.json({ ...profileFromStoredUser(storedUser), cache: { stale: true, status, fetchedAt: storedUser.fetchedAt || storedUser.updatedAt } });
     }
-    return response.json(await refreshProfile(username, refresh));
+    const freshProfile = await refreshProfile(username, refresh);
+    if (!refresh) {
+      response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    }
+    logTiming("profile-endpoint", startedAt, { id: request.requestId, source: "github" });
+    return response.json(freshProfile);
   } catch (error) {
     console.error("Failed to load GitHub profile:", error.githubMessage || error.message);
 
@@ -258,7 +272,13 @@ function scheduleProfileRefresh(username) {
   }
 }
 
+function getInFlightProfilePromise(username) {
+  const clean = normalizeUsername(username);
+  return profileInFlight.get(`${clean}:normal`) || profileInFlight.get(`${clean}:force`) || null;
+}
+
 module.exports = {
   getUserProfile,
   scheduleProfileRefresh,
+  getInFlightProfilePromise,
 };
