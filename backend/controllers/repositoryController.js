@@ -29,7 +29,8 @@ const {
   getResourceRecord,
   buildResourceStatus,
 } = require("../services/resourceSyncStateService");
-const { ACTIVITY_FRESH_MS, BRANCHES_FRESH_MS } = require("../config/sync");
+const { ACTIVITY_FRESH_MS, BRANCHES_FRESH_MS, PREFETCH_FRESH_MS } = require("../config/sync");
+const { scheduleUserRepositoryPrefetch } = require("../services/repositoryPrefetchService");
 const { Readable } = require("stream");
 const { GoogleGenAI } = require("@google/genai");
 const { scanRepository } = require("../utils/architecture/repositoryScanner");
@@ -319,7 +320,9 @@ async function getUserRepositories(request, response) {
     const username = requireSegment(request.params.username, "username", /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/);
     const loadCachedRepos = () =>
       isDatabaseConnected()
-        ? User.findOne({ githubUsername: username.toLowerCase() }).select("repositories fetchedAt").lean()
+        ? User.findOne({ githubUsername: username.toLowerCase() })
+            .select("githubId repositories fetchedAt reposPrefetchedAt")
+            .lean()
         : Promise.resolve(null);
 
     let cachedUser = await loadCachedRepos();
@@ -333,20 +336,38 @@ async function getUserRepositories(request, response) {
       }
     }
 
-    const fetchedAt = new Date(cachedUser?.fetchedAt || 0).getTime();
-    if (cachedUser && Array.isArray(cachedUser.repositories)) {
-      const fresh = Date.now() - fetchedAt < 12 * 60 * 60 * 1000;
-      if (!fresh) scheduleProfileRefresh(username);
+    // An empty array with no successful prefetch timestamp means the profile was
+    // just saved while durable repository warming is still in flight; treat it
+    // as a cache miss rather than an authoritative "this user has no repos".
+    const hasCachedList = Array.isArray(cachedUser?.repositories) &&
+      (cachedUser.repositories.length > 0 || cachedUser.reposPrefetchedAt);
+    if (hasCachedList) {
+      const fetchedAt = new Date(cachedUser.reposPrefetchedAt || cachedUser.fetchedAt || 0).getTime();
+      const fresh = Date.now() - fetchedAt < PREFETCH_FRESH_MS;
+      if (!fresh) {
+        scheduleProfileRefresh(username);
+        void scheduleUserRepositoryPrefetch({
+          githubId: cachedUser.githubId,
+          username,
+          reason: "repo-list-stale",
+        });
+      }
       if (fresh) {
         response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
       }
       logTiming("user-repos-endpoint", startedAt, { id: request.requestId, source: fresh ? "cache-fresh" : "cache-stale", count: cachedUser.repositories.length });
-      return response.json({ repositories: cachedUser.repositories.map(serializeRepository), cache: { stale: !fresh, status: fresh ? "cached" : "syncing", fetchedAt: cachedUser.fetchedAt } });
+      return response.json({
+        repositories: cachedUser.repositories.map(serializeRepository),
+        cache: { stale: !fresh, status: fresh ? "cached" : "syncing", fetchedAt: cachedUser.reposPrefetchedAt || cachedUser.fetchedAt },
+      });
     }
     const repositories = [];
     let stale = false;
 
-    // Paginate only this metadata endpoint so users can see all public repositories.
+    // Paginate only this metadata endpoint so users can see all public
+    // repositories before the durable prefetch finishes. githubRequest shares
+    // its in-flight map and GitHubCache entries with the background prefetch,
+    // so concurrent calls never double-fetch the same page.
     for (let page = 1; ; page += 1) {
       const result = await githubRequest(`/users/${encodeURIComponent(username)}/repos`, {
         type: "owner",
@@ -354,13 +375,19 @@ async function getUserRepositories(request, response) {
         direction: "desc",
         per_page: 100,
         page,
-      }, { includeTopics: true });
+      }, { includeTopics: true, priority: "interactive" });
       stale = stale || isStaleGitHubData(result);
       repositories.push(...result.map(serializeRepository));
       if (result.length < 100) {
         break;
       }
     }
+
+    void scheduleUserRepositoryPrefetch({
+      githubId: cachedUser?.githubId,
+      username,
+      reason: "repo-list-miss",
+    });
 
     return response.json({ repositories, cache: { stale, status: stale ? "stale" : "updated" } });
   } catch (error) {
