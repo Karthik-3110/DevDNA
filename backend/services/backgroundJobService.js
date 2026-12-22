@@ -233,6 +233,9 @@ async function runJob(job) {
       force: Boolean(job.payload.force),
     });
   }
+  if (job.type === "prefetch") {
+    return require("./repositoryPrefetchService").runUserRepositoryPrefetch(job.payload);
+  }
   throw new Error(`Unknown background job type: ${job.type}`);
 }
 
