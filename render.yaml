@@ -44,6 +44,20 @@ services:
         value: 5
       - key: SYNC_MAX_ATTEMPTS
         value: 4
+      - key: PREFETCH_METADATA_FRESH_HOURS
+        value: 12
+      - key: PREFETCH_RETRY_COOLDOWN_HOURS
+        value: 6
+      - key: PREFETCH_MAX_PAGES
+        value: 20
+      - key: PREFETCH_HEAD_CHECKS
+        value: 3
+      - key: PREFETCH_HEAD_CHECK_TTL_MINUTES
+        value: 30
+      - key: PREFETCH_TIMEOUT_MS
+        value: 10000
+      - key: MAX_CONCURRENT_PREFETCHES
+        value: 2
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

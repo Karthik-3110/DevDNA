@@ -21,6 +21,11 @@ function backoffFactor(rawValue, fallback) {
   return Number.isFinite(value) && value > 1 ? value : fallback;
 }
 
+function nonNegativeNumber(rawValue, fallback) {
+  const value = Number(rawValue);
+  return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 const syncIntervalHours = positiveNumber(process.env.REPO_SYNC_INTERVAL_HOURS, 24);
 const activeWindowDays = positiveNumber(process.env.REPO_ACTIVE_WINDOW_DAYS, 30);
 const openCheckMinutes = positiveNumber(process.env.REPO_OPEN_CHECK_MINUTES, 15);
@@ -76,4 +81,19 @@ module.exports = {
   METADATA_FRESH_MS: 12 * HOUR_MS,
   BRANCHES_FRESH_MS: 30 * MINUTE_MS,
   ACTIVITY_FRESH_MS: openCheckMinutes * MINUTE_MS,
+  // Background repository-list prefetch triggered by a successful profile load.
+  // Freshness covers both the embedded User.repositories array and the paginated
+  // GitHubCache entries, so repeated profile searches never re-fetch the list.
+  PREFETCH_FRESH_MS: positiveNumber(process.env.PREFETCH_METADATA_FRESH_HOURS, 12) * HOUR_MS,
+  // Minimum delay before re-arming an exhausted failed prefetch job.
+  PREFETCH_RETRY_COOLDOWN_MS: positiveNumber(process.env.PREFETCH_RETRY_COOLDOWN_HOURS, 6) * HOUR_MS,
+  // Bound pagination (100 repos/page) so a huge account cannot monopolize the worker.
+  PREFETCH_MAX_PAGES: Math.floor(positiveNumber(process.env.PREFETCH_MAX_PAGES, 20)),
+  // Bounded optional default-branch HEAD SHA checks for the most recently pushed
+  // public repositories. Zero disables these checks entirely. No source files
+  // are ever downloaded during profile prefetch.
+  PREFETCH_HEAD_CHECKS: Math.floor(nonNegativeNumber(process.env.PREFETCH_HEAD_CHECKS, 3)),
+  PREFETCH_HEAD_CHECK_TTL_MS: positiveNumber(process.env.PREFETCH_HEAD_CHECK_TTL_MINUTES, 30) * MINUTE_MS,
+  PREFETCH_TIMEOUT_MS: positiveNumber(process.env.PREFETCH_TIMEOUT_MS, 10_000),
+  MAX_CONCURRENT_PREFETCHES: Math.floor(positiveNumber(process.env.MAX_CONCURRENT_PREFETCHES, 2)),
 };
