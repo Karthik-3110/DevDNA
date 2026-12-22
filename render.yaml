@@ -80,10 +80,6 @@ services:
       - key: NODE_VERSION
         value: 22
       - key: VITE_API_BASE_URL
-        # Comma-separated backend URLs, tried in order: the newest backend
-        # first, then the previous backends kept as fallbacks. Localhost
-        # (http://localhost:5000) is handled in frontend code for local UIs
-        # and is intentionally not listed here for deployed builds.
         value: "https://devdna-vjy0.onrender.com,https://devdna-1.onrender.com,https://devdna.onrender.com"
     routes:
       - type: rewrite
