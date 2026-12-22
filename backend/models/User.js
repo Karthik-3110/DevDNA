@@ -49,6 +49,13 @@ const userSchema = new mongoose.Schema(
     lastSyncedAt: { type: Date, default: Date.now },
     syncStatus: { type: String, enum: ["cached", "syncing", "updated", "stale", "failed"], default: "updated" },
     lastSyncError: { type: String, default: "" },
+    // Repository-list prefetch bookkeeping. `reposPrefetchCheckedAt` records the
+    // last scheduling/check attempt while `reposPrefetchedAt` only advances
+    // after a complete, successful metadata write.
+    reposPrefetchedAt: { type: Date, default: null, index: true },
+    reposPrefetchCheckedAt: { type: Date, default: null },
+    reposPrefetchStatus: { type: String, enum: ["idle", "queued", "updated", "partial", "failed"], default: "idle" },
+    reposPrefetchError: { type: String, default: "" },
   },
   // updatedAt is the cache freshness marker used by the profile controller.
   { timestamps: true },
