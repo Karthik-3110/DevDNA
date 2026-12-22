@@ -1,6 +1,7 @@
 const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
 const { githubRequest, getGitHubErrorPayload, isStaleGitHubData, requirePersistentCache, getCachedDerived, cacheDerived } = require("../services/githubService");
+const { scheduleUserRepositoryPrefetch } = require("../services/repositoryPrefetchService");
 const { mongoWriteLog } = require("../utils/mongoWriteLogger");
 const { logTiming } = require("../utils/timing");
 const {
@@ -64,16 +65,6 @@ function normalizeSocialAccounts(accounts = []) {
     .filter((item) => /^https?:\/\//i.test(item.url));
 }
 
-async function fetchGitHubRepos(username, options = {}) {
-  const repos = [];
-  for (let page = 1; ; page += 1) {
-    const result = await githubRequest(`/users/${encodeURIComponent(username)}/repos`, { type: "owner", per_page: 100, sort: "updated", direction: "desc", page }, { includeTopics: true, ...options });
-    repos.push(...result);
-    if (result.length < 100) break;
-  }
-  return repos;
-}
-
 function buildProfile(githubUser, repos, socialAccounts = []) {
   const activityCalendar = createEmptyActivityCalendar();
   const topSkill = getTopSkill(repos);
@@ -121,21 +112,24 @@ async function getStoredUser(username) {
   return User.findOne({ githubUsername: normalizeUsername(username) }).select("-repositories").lean();
 }
 
-async function saveUser(username, profile, repositories = [], syncStatus = "updated", lastSyncError = "") {
+async function saveUser(username, profile, repositories = undefined, syncStatus = "updated", lastSyncError = "") {
   if (!isDatabaseConnected()) {
     return;
   }
 
+  // Omitting `repositories` preserves a previously prefetched list when only
+  // profile fields are refreshed. It is never replaced with an empty array.
+  const repositoryUpdate = Array.isArray(repositories) ? { repositories } : {};
   await User.findOneAndUpdate(
     { githubUsername: normalizeUsername(username) },
-    { githubUsername: normalizeUsername(username), ...profile, repositories, fetchedAt: new Date(), syncStatus, lastSyncError },
+    { githubUsername: normalizeUsername(username), ...profile, ...repositoryUpdate, fetchedAt: new Date(), syncStatus, lastSyncError },
     {
       upsert: true,
       new: true,
       setDefaultsOnInsert: true,
     },
   );
-  mongoWriteLog("users", "saved-profile", { username: normalizeUsername(username), repositories: repositories.length, status: syncStatus });
+  mongoWriteLog("users", "saved-profile", { username: normalizeUsername(username), repositories: Array.isArray(repositories) ? repositories.length : "preserved", status: syncStatus });
 }
 
 async function markProfileSyncFailed(username, error) {
@@ -162,9 +156,36 @@ function isCacheFresh(storedUser) {
 }
 
 function profileFromStoredUser(storedUser) {
-  // Timestamps are internal cache metadata and must not change the API payload.
-  const { createdAt, updatedAt, fetchedAt, syncStatus, lastSyncError, repositories, ...profile } = storedUser;
+  // Timestamps and prefetch bookkeeping are internal cache metadata and must
+  // not change the API payload.
+  const {
+    createdAt,
+    updatedAt,
+    fetchedAt,
+    syncStatus,
+    lastSyncError,
+    repositories,
+    reposPrefetchedAt,
+    reposPrefetchCheckedAt,
+    reposPrefetchStatus,
+    reposPrefetchError,
+    ...profile
+  } = storedUser;
   return profile;
+}
+
+// True only after the background prefetch has published the repository list.
+// `getStoredUser` excludes the embedded repositories array for bandwidth, so
+// the prefetch status/timestamp fields are the authoritative signal there.
+// While warming, the existing frontend "syncing" badge triggers one profile
+// re-read so derived DNA/top languages update once metadata is cached.
+function hasPrefetchedRepos(storedUser) {
+  return Boolean(
+    storedUser &&
+      (Array.isArray(storedUser.repositories) && storedUser.repositories.length > 0 ||
+        storedUser.reposPrefetchStatus === "updated" ||
+        storedUser.reposPrefetchedAt),
+  );
 }
 
 function isGitHubError(error) {
@@ -195,14 +216,33 @@ async function getUserProfile(request, response) {
 
     // Fresh profile metadata is served for twelve hours.
     if (storedUser && isCacheFresh(storedUser)) {
+      void scheduleUserRepositoryPrefetch({
+        githubId: storedUser.githubId,
+        username: storedUser.login || username,
+        reason: "profile-cache-hit",
+      });
       response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
       logTiming("profile-endpoint", startedAt, { id: request.requestId, source: "cache-fresh" });
-      return response.json({ ...profileFromStoredUser(storedUser), cache: { stale: false, status: "cached", fetchedAt: storedUser.fetchedAt || storedUser.updatedAt } });
+      const warming = !hasPrefetchedRepos(storedUser);
+      return response.json({
+        ...profileFromStoredUser(storedUser),
+        cache: {
+          stale: false,
+          status: warming ? "syncing" : "cached",
+          repositoryPrefetch: warming ? "warming" : "ready",
+          fetchedAt: storedUser.fetchedAt || storedUser.updatedAt,
+        },
+      });
     }
     if (!storedUser && !allowUncachedSearch(String(request.ip || request.socket?.remoteAddress || "unknown"))) {
       return response.status(429).json({ message: "Too many uncached profile searches. Please wait a minute." });
     }
     if (storedUser && !refresh && Date.now() - new Date(storedUser.fetchedAt || storedUser.updatedAt).getTime() < STALE_DURATION_MS) {
+      void scheduleUserRepositoryPrefetch({
+        githubId: storedUser.githubId,
+        username: storedUser.login || username,
+        reason: "profile-cache-stale",
+      });
       scheduleProfileRefresh(username);
       const status = storedUser.syncStatus === "failed" ? "failed" : "syncing";
       response.setHeader?.("Cache-Control", "private, no-store");
@@ -247,19 +287,42 @@ async function refreshProfile(username, forceRevalidate = false) {
   if (profileInFlight.has(key)) return profileInFlight.get(key);
   const task = (async () => {
     const reqOpts = forceRevalidate ? { revalidate: true, allowStaleOnFailure: false } : {};
-    const [githubUser, repos, socialAccounts] = await Promise.all([
+    // Only the GitHub profile (which carries the numeric user ID) is awaited
+    // here. Repository pagination is handed to a durable background prefetch
+    // job so profile search stays fast even on a cold Render instance.
+    const [githubUser, socialAccounts] = await Promise.all([
       fetchGitHubUser(username, reqOpts),
-      fetchGitHubRepos(username, reqOpts),
       fetchGitHubSocialAccounts(username, reqOpts),
     ]);
     const canonicalLogin = normalizeUsername(githubUser.login || username);
+    const storedRepos = isDatabaseConnected()
+      ? await User.findOne({ githubUsername: canonicalLogin || normalizeUsername(username) })
+          .select("repositories reposPrefetchStatus reposPrefetchedAt")
+          .lean()
+          .catch(() => null)
+      : null;
     if (canonicalLogin && canonicalLogin !== normalizeUsername(username) && isDatabaseConnected()) {
       await User.deleteOne({ githubUsername: normalizeUsername(username) });
     }
-    const profile = buildProfile(githubUser, repos, socialAccounts);
-    const stale = isStaleGitHubData(githubUser) || isStaleGitHubData(repos);
-    await saveUser(canonicalLogin || username, profile, repos, stale ? "stale" : "updated");
-    return { ...profile, cache: { stale, status: stale ? "stale" : "updated", fetchedAt: new Date() } };
+    const knownRepos = Array.isArray(storedRepos?.repositories) ? storedRepos.repositories : [];
+    const profile = buildProfile(githubUser, knownRepos, socialAccounts);
+    const stale = isStaleGitHubData(githubUser) || isStaleGitHubData(socialAccounts);
+    await saveUser(canonicalLogin || username, profile, undefined, stale ? "stale" : "updated");
+    void scheduleUserRepositoryPrefetch({
+      githubId: profile.githubId,
+      username: canonicalLogin || username,
+      reason: "profile-loaded",
+    });
+    const warming = !hasPrefetchedRepos({ repositories: knownRepos, reposPrefetchStatus: storedRepos?.reposPrefetchStatus, reposPrefetchedAt: storedRepos?.reposPrefetchedAt });
+    return {
+      ...profile,
+      cache: {
+        stale,
+        status: stale ? "stale" : warming ? "syncing" : "updated",
+        repositoryPrefetch: warming ? "warming" : "ready",
+        fetchedAt: new Date(),
+      },
+    };
   })();
   profileInFlight.set(key, task);
   try { return await task; } finally { profileInFlight.delete(key); }
