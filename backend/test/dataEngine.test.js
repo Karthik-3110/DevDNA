@@ -3,11 +3,12 @@ const test = require("node:test");
 
 // This test deliberately runs without MongoDB. It verifies the in-process
 // request coalescing that protects a newly searched profile before its first
-// persistent cache write. Production persistence is covered by the models and
-// is required by githubService when NODE_ENV is production.
+// persistent cache write, and that repository pagination is no longer awaited
+// by the profile endpoint (it is handled by durable background prefetch or the
+// repository list endpoint via the shared GitHubCache).
 process.env.NODE_ENV = "test";
 
-test("coalesces simultaneous profile searches and paginates over 100 repositories", async () => {
+test("profile search coalesces, returns without repo pagination, and repository list paginates via shared cache", async () => {
   const requests = [];
   const originalFetch = global.fetch;
   global.fetch = async (url) => {
@@ -15,11 +16,13 @@ test("coalesces simultaneous profile searches and paginates over 100 repositorie
     requests.push(parsed);
     let payload;
     if (parsed.pathname === "/users/octocat") {
-      payload = { login: "octocat", public_repos: 100 };
+      payload = { id: 583231, login: "octocat", public_repos: 100 };
     } else if (parsed.pathname === "/users/octocat/repos") {
       payload = parsed.searchParams.get("page") === "1"
         ? Array.from({ length: 100 }, (_, index) => ({ name: `repo-${index}`, language: "JavaScript", updated_at: "2026-01-01T00:00:00Z" }))
         : [];
+    } else if (parsed.pathname === "/users/octocat/social_accounts") {
+      payload = [];
     } else {
       throw new Error(`Unexpected GitHub path: ${parsed.pathname}`);
     }
@@ -36,6 +39,9 @@ test("coalesces simultaneous profile searches and paginates over 100 repositorie
 
   try {
     const { getUserProfile } = require("../controllers/userController");
+    const { getUserRepositories } = require("../controllers/repositoryController");
+    const { invalidateCacheByScope } = require("../services/githubService");
+    await invalidateCacheByScope({ owner: "octocat" });
     const request = { params: { username: "octocat" }, query: {}, ip: "127.0.0.1" };
     const response = () => ({
       statusCode: 200,
@@ -45,14 +51,31 @@ test("coalesces simultaneous profile searches and paginates over 100 repositorie
     const [first, second] = await Promise.all([getUserProfile(request, response()), getUserProfile(request, response())]);
     assert.equal(first.statusCode, 200);
     assert.equal(second.statusCode, 200);
+    assert.equal(first.body.githubId, 583231);
     assert.equal(requests.filter((item) => item.pathname === "/users/octocat").length, 1);
-    assert.equal(requests.filter((item) => item.pathname === "/users/octocat/repos" && item.searchParams.get("page") === "1").length, 1);
-    assert.equal(requests.filter((item) => item.pathname === "/users/octocat/repos" && item.searchParams.get("page") === "2").length, 1);
+    assert.equal(
+      requests.filter((item) => item.pathname === "/users/octocat/repos").length,
+      0,
+      "profile search must not wait for repository pagination",
+    );
 
     const beforeRepeat = requests.length;
     await getUserProfile(request, response());
     assert.equal(requests.length, beforeRepeat, "the GitHub response cache should satisfy the repeat search");
+
+    const listResponse = response();
+    await getUserRepositories(request, listResponse);
+    assert.equal(listResponse.statusCode, 200);
+    assert.equal(listResponse.body.repositories.length, 100);
+    assert.equal(requests.filter((item) => item.pathname === "/users/octocat/repos" && item.searchParams.get("page") === "1").length, 1);
+    assert.equal(requests.filter((item) => item.pathname === "/users/octocat/repos" && item.searchParams.get("page") === "2").length, 1);
+
+    const beforeRepeatList = requests.length;
+    await getUserRepositories(request, response());
+    assert.equal(requests.length, beforeRepeatList, "repository list pages are served from GitHubCache");
   } finally {
     global.fetch = originalFetch;
+    const { invalidateCacheByScope } = require("../services/githubService");
+    await invalidateCacheByScope({ owner: "octocat" });
   }
 });
