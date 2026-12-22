@@ -29,6 +29,7 @@ import {
   renameChatConversation,
   streamChatMessage,
 } from "../lib/githubApi";
+import { safeGetItem, safeRemoveItem, safeSetItem } from "../lib/safeStorage";
 
 const STARTER_PROMPTS = [
   "How does this repository work end-to-end?",
@@ -38,17 +39,13 @@ const STARTER_PROMPTS = [
 ];
 
 function getSessionId() {
-  try {
-    const key = "devdna:chat:session";
-    let id = window.localStorage.getItem(key);
-    if (!id) {
-      id = crypto.randomUUID?.() || `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      window.localStorage.setItem(key, id);
-    }
-    return id;
-  } catch {
-    return "";
+  const key = "devdna:chat:session";
+  let id = safeGetItem(key);
+  if (!id) {
+    id = crypto.randomUUID?.() || `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    if (!safeSetItem(key, id)) return "";
   }
+  return id;
 }
 
 function activeStorageKey(owner, repo, branch) {
@@ -284,12 +281,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
       const list = await fetchChatConversations(owner, repo, branch);
       setConversations(list);
 
-      let savedId = "";
-      try {
-        savedId = window.localStorage.getItem(activeStorageKey(owner, repo, branch)) || "";
-      } catch {
-        savedId = "";
-      }
+      const savedId = safeGetItem(activeStorageKey(owner, repo, branch)) || "";
 
       if (savedId && list.some((c) => c.conversationId === savedId)) {
         setActiveId(savedId);
@@ -320,11 +312,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
     if (!conversationId || conversationId === activeId) return;
     setError("");
     setActiveId(conversationId);
-    try {
-      window.localStorage.setItem(activeStorageKey(owner, repo, branch), conversationId);
-    } catch {
-      // Ignore storage errors
-    }
+    safeSetItem(activeStorageKey(owner, repo, branch), conversationId);
     setMessagesLoading(true);
     try {
       const convo = await fetchChatConversation(owner, repo, conversationId);
@@ -342,11 +330,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
     setError("");
     setActiveId("");
     setMessages([]);
-    try {
-      window.localStorage.removeItem(activeStorageKey(owner, repo, branch));
-    } catch {
-      // Ignore storage errors
-    }
+    safeRemoveItem(activeStorageKey(owner, repo, branch));
   };
 
   const handleRenameSubmit = async (conversationId) => {
@@ -458,11 +442,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
 
       if (result?.conversationId) {
         setActiveId(result.conversationId);
-        try {
-          window.localStorage.setItem(activeStorageKey(owner, repo, branch), result.conversationId);
-        } catch {
-          // Ignore storage errors
-        }
+        safeSetItem(activeStorageKey(owner, repo, branch), result.conversationId);
         // Refresh sidebar list so new auto-titled conversation appears immediately
         const list = await fetchChatConversations(owner, repo, branch).catch(() => null);
         if (list) setConversations(list);

@@ -33,6 +33,7 @@ import FileTree from "../components/FileTree";
 import ReadmeViewer from "../components/ReadmeViewer";
 import SiteLayout from "../components/SiteLayout";
 import { EmptyState, ErrorState, Skeleton } from "../components/UIStates";
+import { safeSessionGetItem, safeSessionSetItem } from "../lib/safeStorage";
 import {
   clearGitHubClientCache,
   fetchBranches,
@@ -1441,12 +1442,8 @@ function CodeSection(props) {
 
   const storageKey = `devdna:code-mode:${owner}/${repo}`;
   const [viewMode, setViewMode] = useState(() => {
-    try {
-      const saved = window.sessionStorage.getItem(storageKey);
-      return ["code", "preview", "split"].includes(saved) ? saved : "code";
-    } catch {
-      return "code";
-    }
+    const saved = safeSessionGetItem(storageKey);
+    return ["code", "preview", "split"].includes(saved) ? saved : "code";
   });
 
   const preview = getPreviewEligibility(fileResult);
@@ -1458,11 +1455,7 @@ function CodeSection(props) {
   }, [preview.supported, viewMode]);
 
   useEffect(() => {
-    try {
-      window.sessionStorage.setItem(storageKey, viewMode);
-    } catch {
-      // The selected view still works when session storage is unavailable.
-    }
+    safeSessionSetItem(storageKey, viewMode);
   }, [storageKey, viewMode]);
 
   useEffect(() => {
