@@ -61,6 +61,24 @@ function failureError(category, title, message, extra = {}) {
   return error;
 }
 
+function escapeSvgText(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function oversizedAssetPlaceholder(path, sizeBytes, limitBytes = MAX_ASSET_BYTES) {
+  const size = `${Math.round(Number(sizeBytes || 0) / 1024)} KB`;
+  const limit = `${Math.round(Number(limitBytes || 0) / 1024)} KB`;
+  const label = escapeSvgText(String(path || "").split("/").pop() || "image asset");
+  const detail = escapeSvgText(`Asset ${path} is ${size}, above the ${limit} preview limit.`);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" role="img" aria-label="${detail}"><rect width="960" height="360" fill="#f8fafc"/><rect x="1" y="1" width="958" height="358" rx="18" fill="none" stroke="#cbd5e1" stroke-width="2"/><path d="M480 86v92m0 34v2" stroke="#2563eb" stroke-width="14" stroke-linecap="round"/><circle cx="480" cy="244" r="7" fill="#2563eb"/><text x="480" y="286" text-anchor="middle" fill="#0f172a" font-family="system-ui,sans-serif" font-size="22" font-weight="700">Image not loaded</text><text x="480" y="318" text-anchor="middle" fill="#64748b" font-family="system-ui,sans-serif" font-size="14">${label} · ${detail}</text></svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
+}
+
 // ---------------------------------------------------------------------------
 // Stage tracking for the diagnostics panel
 // ---------------------------------------------------------------------------
@@ -131,6 +149,7 @@ class RepositoryFiles {
     this.treeSha = "";
     this.truncated = false;
     this.contents = new Map();
+    this.oversizedAssets = new Map();
     this.probes = new Map();
     this.probeBudget = 40;
     this.limit = createLimiter(FETCH_CONCURRENCY);
@@ -156,6 +175,15 @@ class RepositoryFiles {
 
   sizeOf(path) {
     return this.tree.get(path)?.size || 0;
+  }
+
+  isOversizedAsset(path) {
+    return this.oversizedAssets.has(path);
+  }
+
+  oversizedAssetDataUrl(path) {
+    const entry = this.oversizedAssets.get(path);
+    return entry ? oversizedAssetPlaceholder(path, entry.size, MAX_ASSET_BYTES) : "";
   }
 
   /*
@@ -189,14 +217,15 @@ class RepositoryFiles {
     const isAsset = resolver.isAssetSpecifier(path);
     const limit = isAsset ? MAX_ASSET_BYTES : MAX_FILE_BYTES;
     if (entry.size > limit) {
-      throw isAsset
-        ? failureError(
-            FAILURE.ASSET,
-            "Preview build failed",
-            `Asset ${path} is ${Math.round(entry.size / 1024)} KB, above the ${Math.round(MAX_ASSET_BYTES / 1024)} KB preview limit.`,
-            { specifier: path },
-          )
-        : failureError(
+      if (isAsset) {
+        // Keep the application graph renderable. The oversized image is
+        // replaced at its original import site with an explanatory SVG.
+        this.oversizedAssets.set(path, { size: entry.size });
+        const placeholder = Buffer.from(oversizedAssetPlaceholder(path, entry.size, MAX_ASSET_BYTES));
+        this.contents.set(path, placeholder);
+        return placeholder;
+      }
+      throw failureError(
             FAILURE.GRAPH_TOO_LARGE,
             "Preview unavailable",
             `${path} is ${Math.round(entry.size / 1024)} KB, above the ${Math.round(MAX_FILE_BYTES / 1024)} KB limit for a single preview module.`,
@@ -411,6 +440,12 @@ function createPreviewPlugin(context) {
         }
 
         const loader = loaderFor(args.path);
+        if (loader === "dataurl" && files.isOversizedAsset(args.path)) {
+          return {
+            contents: `export default ${JSON.stringify(files.oversizedAssetDataUrl(args.path))};`,
+            loader: "js",
+          };
+        }
         if (loader === "dataurl" && buffer.length > MAX_ASSET_BYTES) {
           const failure = previewFailure(FAILURE.ASSET, "Preview build failed", `Asset ${args.path} is ${Math.round(buffer.length / 1024)} KB, above the ${Math.round(MAX_ASSET_BYTES / 1024)} KB preview limit.`, {
             specifier: args.path,
@@ -679,4 +714,4 @@ async function buildPreview({ owner, repo, ref, path: filePath, exportName = "",
   }
 }
 
-module.exports = { buildPreview, loaderFor, createStages, RepositoryFiles };
+module.exports = { buildPreview, loaderFor, createStages, RepositoryFiles, oversizedAssetPlaceholder };
