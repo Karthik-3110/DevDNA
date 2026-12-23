@@ -12,8 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import DashboardSidebar from "../components/DashboardSidebar";
@@ -27,6 +26,8 @@ import {
 } from "../components/UIStates";
 import { fetchProfileCard, fetchRepositories } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
+
+const LanguagePieChart = lazy(() => import("../components/LanguagePieChart"));
 
 const COLORS = ["#08152F", "#174A91", "#2563EB", "#06BCD4", "#93C5FD"];
 const COLOR_MARKERS = ["bg-[#08152F]", "bg-[#174A91]", "bg-[#2563EB]", "bg-[#06BCD4]", "bg-[#93C5FD]"];
@@ -203,7 +204,7 @@ export default function DashboardPage() {
   const [profile, setProfile] = useState(null);
   const [repositories, setRepositories] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [loadingMessage, setLoadingMessage] = useState("Connecting to DevDNA...");
+  const [loadingMessage, setLoadingMessage] = useState("Fetching GitHub profile information...");
   const [repositoriesLoading, setRepositoriesLoading] = useState(true);
   const [error, setError] = useState("");
   const [repositoriesError, setRepositoriesError] = useState("");
@@ -273,7 +274,7 @@ export default function DashboardPage() {
     let live = true;
     const controller = new AbortController();
     setLoading(true);
-    setLoadingMessage("Loading GitHub profile...");
+    setLoadingMessage("Fetching GitHub profile information...");
     setError("");
     setProfile(null);
 
@@ -601,7 +602,7 @@ function PageHeader({
   );
 }
 
-function DashboardLoading({ message = "Connecting to DevDNA..." }) {
+function DashboardLoading({ message = "Fetching GitHub profile information..." }) {
   return (
     <div className="space-y-5">
       <div className="flex items-center gap-3 rounded-xl border border-[#dbe9f8] bg-white px-4 py-3 text-xs font-semibold text-[#08152f] shadow-sm">
@@ -973,36 +974,15 @@ function LanguageSummary({ profile }) {
               </div>
             </div>
             {chartInView && (
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={data}
-                    dataKey="percentage"
-                    nameKey="name"
-                    innerRadius={58}
-                    outerRadius={82}
-                    paddingAngle={3}
-                    cornerRadius={4}
-                    animationBegin={150}
-                    animationDuration={1100}
-                    animationEasing="ease-out"
-                    isAnimationActive={!prefersReducedMotion()}
-                    onMouseLeave={() => setActiveLanguage(null)}
-                  >
-                    {data.map((entry, index) => (
-                      <Cell
-                        key={entry.name}
-                        fill={COLORS[index % COLORS.length]}
-                        fillOpacity={activeLanguage && activeLanguage !== entry.name ? 0.28 : 1}
-                        stroke="#FFFFFF"
-                        strokeWidth={activeLanguage === entry.name ? 4 : 2}
-                        onMouseEnter={() => setActiveLanguage(entry.name)}
-                        style={{ transition: "fill-opacity 200ms, stroke-width 200ms", outline: "none" }}
-                      />
-                    ))}
-                  </Pie>
-                </PieChart>
-              </ResponsiveContainer>
+              <Suspense fallback={<div className="h-full w-full animate-pulse rounded-full bg-slate-100" />}>
+                <LanguagePieChart
+                  data={data}
+                  colors={COLORS}
+                  activeLanguage={activeLanguage}
+                  onActiveLanguageChange={setActiveLanguage}
+                  reducedMotion={prefersReducedMotion()}
+                />
+              </Suspense>
             )}
           </div>
 
