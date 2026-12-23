@@ -21,16 +21,11 @@ import {
   Star,
   Users,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import CodeViewer from "../components/CodeViewer";
-import LivePreview, { getPreviewEligibility } from "../components/LivePreview";
-import ArchitecturePanel from "../components/ArchitecturePanel";
-import AnalysisPanel from "../components/AnalysisPanel";
-import ChatPanel from "../components/ChatPanel";
+import { getPreviewCapability as getPreviewEligibility } from "../lib/previewCapability";
 import FileTree from "../components/FileTree";
-import ReadmeViewer from "../components/ReadmeViewer";
 import SiteLayout from "../components/SiteLayout";
 import { EmptyState, ErrorState, Skeleton } from "../components/UIStates";
 import { safeSessionGetItem, safeSessionSetItem } from "../lib/safeStorage";
@@ -79,6 +74,20 @@ const tabs = [
     icon: MessageSquare,
   },
 ];
+
+// These features carry large, independent dependencies (React Flow, PDF
+// export, syntax highlighting and preview tooling). Keep them out of the
+// repository route's critical chunk until the corresponding panel is opened.
+const CodeViewer = lazy(() => import("../components/CodeViewer"));
+const LivePreview = lazy(() => import("../components/LivePreview"));
+const ArchitecturePanel = lazy(() => import("../components/ArchitecturePanel"));
+const AnalysisPanel = lazy(() => import("../components/AnalysisPanel"));
+const ChatPanel = lazy(() => import("../components/ChatPanel"));
+const ReadmeViewer = lazy(() => import("../components/ReadmeViewer"));
+
+function FeatureFallback({ className = "min-h-24" }) {
+  return <div className={`animate-pulse rounded-2xl bg-slate-100 ${className}`} aria-label="Loading repository feature" />;
+}
 
 /* =========================================================
    ANIMATION HELPERS
@@ -1227,17 +1236,19 @@ export default function RepositoryPage() {
             )}
 
             {activeTab === "architecture" && (
-              <ArchitecturePanel
-                owner={owner}
-                repo={repo}
-                branch={branch}
-                branches={branches}
-                onBranchChange={changeBranch}
-                onOpenInCode={(path) => {
-                  setActiveTab("code");
-                  selectFile(path);
-                }}
-              />
+              <Suspense fallback={<FeatureFallback className="min-h-[520px]" />}>
+                <ArchitecturePanel
+                  owner={owner}
+                  repo={repo}
+                  branch={branch}
+                  branches={branches}
+                  onBranchChange={changeBranch}
+                  onOpenInCode={(path) => {
+                    setActiveTab("code");
+                    selectFile(path);
+                  }}
+                />
+              </Suspense>
             )}
 
             {activeTab === "activity" && (
@@ -1251,33 +1262,37 @@ export default function RepositoryPage() {
             )}
 
             {activeTab === "analysis" && (
-              <AnalysisPanel
-                owner={owner}
-                repo={repo}
-                branch={branch}
-                branches={branches}
-                repository={repository}
-                readme={readme}
-                directoryEntries={directoryEntries}
-                onViewArchitecture={() => setActiveTab("architecture")}
-                onViewCode={(path) => {
-                  setActiveTab("code");
-                  // Fixed: this previously called an undefined handleSelectFile.
-                  if (path) selectFile(path);
-                }}
-              />
+              <Suspense fallback={<FeatureFallback className="min-h-[420px]" />}>
+                <AnalysisPanel
+                  owner={owner}
+                  repo={repo}
+                  branch={branch}
+                  branches={branches}
+                  repository={repository}
+                  readme={readme}
+                  directoryEntries={directoryEntries}
+                  onViewArchitecture={() => setActiveTab("architecture")}
+                  onViewCode={(path) => {
+                    setActiveTab("code");
+                    // Fixed: this previously called an undefined handleSelectFile.
+                    if (path) selectFile(path);
+                  }}
+                />
+              </Suspense>
             )}
 
             {activeTab === "chat" && (
-              <ChatPanel
-                owner={owner}
-                repo={repo}
-                branch={branch}
-                onViewCode={(path) => {
-                  setActiveTab("code");
-                  if (path) selectFile(path);
-                }}
-              />
+              <Suspense fallback={<FeatureFallback className="min-h-[420px]" />}>
+                <ChatPanel
+                  owner={owner}
+                  repo={repo}
+                  branch={branch}
+                  onViewCode={(path) => {
+                    setActiveTab("code");
+                    if (path) selectFile(path);
+                  }}
+                />
+              </Suspense>
             )}
           </Enter>
         </div>
@@ -1398,15 +1413,17 @@ function Overview({
             </h2>
           </div>
 
-          <ReadmeViewer
-            result={readme}
-            loading={loading}
-            error={error}
-            owner={owner}
-            repo={repo}
-            branch={branch}
-            commitSha={repository?.commitSha || repository?.default_branch || branch}
-          />
+          <Suspense fallback={<FeatureFallback className="h-48" />}>
+            <ReadmeViewer
+              result={readme}
+              loading={loading}
+              error={error}
+              owner={owner}
+              repo={repo}
+              branch={branch}
+              commitSha={repository?.commitSha || repository?.default_branch || branch}
+            />
+          </Suspense>
         </section>
       </Reveal>
     </div>
@@ -1626,7 +1643,8 @@ function CodeSection(props) {
 
         {/* Right workspace column. key replays a quick fade whenever the file changes. */}
         <div className="h-[62svh] min-h-[360px] max-h-[620px] min-w-0 overflow-hidden bg-white sm:h-[72vh] sm:min-h-[520px] sm:max-h-[760px] lg:h-full lg:min-h-0 lg:max-h-none">
-          <Enter key={`${selectedPath}:${viewMode}`} duration="duration-300" from="scale-[0.985]" className="h-full">
+          <Suspense fallback={<FeatureFallback className="h-full min-h-[360px] rounded-none" />}>
+            <Enter key={`${selectedPath}:${viewMode}`} duration="duration-300" from="scale-[0.985]" className="h-full">
             {viewMode === "split" && showCode && showPreview ? (
               <div className="grid h-full min-h-0 min-w-0 grid-cols-1 overflow-hidden lg:grid-cols-2">
                 <div className="h-[50%] min-h-0 min-w-0 overflow-hidden lg:h-full">
@@ -1668,7 +1686,8 @@ function CodeSection(props) {
                 fillHeight
               />
             )}
-          </Enter>
+            </Enter>
+          </Suspense>
         </div>
       </div>
     </section>
