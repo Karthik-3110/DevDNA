@@ -1,17 +1,12 @@
 const LOCAL_API_BASE_URL = "http://localhost:5000";
 // New deployed backend, tried first for deployed builds.
 const DEPLOYED_API_BASE_URL = "https://devdna-vjy0.onrender.com";
-// Previous deployed backend, kept as a fallback if the new one is unreachable.
-const SECONDARY_API_BASE_URL = "https://devdna-1.onrender.com";
-// Oldest backend deployment, kept as a last-resort fallback.
-const FALLBACK_API_BASE_URL = "https://devdna.onrender.com";
 
 // A local UI should always use the local API. This prevents a production URL
 // left in a developer's .env file from silently sending local testing traffic
 // to the deployed backend. The deployed build receives its API URLs from
-// VITE_API_BASE_URL in Render (see render.yaml), which may list several
-// comma-separated URLs. Configured URLs are tried in order, then the deployed
-// backends above (newest first, older ones kept as fallbacks; see fetchApi below).
+// VITE_API_BASE_URL in Render (see render.yaml). Configured URLs are tried in
+// order, followed by the current deployed backend as a safe default.
 const isLocalBrowser =
   typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
 
@@ -29,7 +24,7 @@ function parseBaseUrls(value) {
 const configuredApiBaseUrls = parseBaseUrls(import.meta.env?.VITE_API_BASE_URL);
 const API_BASE_URLS = isLocalBrowser
   ? [LOCAL_API_BASE_URL]
-  : [...new Set([...configuredApiBaseUrls, DEPLOYED_API_BASE_URL, SECONDARY_API_BASE_URL, FALLBACK_API_BASE_URL])];
+  : [...new Set([...configuredApiBaseUrls, DEPLOYED_API_BASE_URL])];
 // Primary backend URL, used for direct links (e.g. file downloads) that
 // cannot retry against a fallback.
 const API_BASE_URL = API_BASE_URLS[0];
@@ -164,9 +159,9 @@ async function requestApi(pathname, { signal, force = false, onStatus, retryOnCo
           const delayMs = computeRetryDelayMs(attempt, deadlineAt - Date.now());
           if (delayMs > 0) {
             onStatus?.({
-              phase: "waking",
+              phase: "retrying",
               attempt: attempt + 1,
-              message: "Waking up DevDNA server... This may take a moment.",
+              message: "Retrying the GitHub request...",
             });
             attempt += 1;
             await sleepWithAbort(delayMs, signal);
@@ -178,7 +173,7 @@ async function requestApi(pathname, { signal, force = false, onStatus, retryOnCo
           return markStale(cached.payload);
         }
         if (error?.name === "AbortError" && timeoutController.signal.aborted && !signal?.aborted) {
-          throw new Error("The DevDNA server took too long to wake up. Please try again.");
+          throw new Error("The GitHub request took too long to complete. Please try again.");
         }
         throw error;
       } finally {

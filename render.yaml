@@ -80,7 +80,7 @@ services:
       - key: NODE_VERSION
         value: 22
       - key: VITE_API_BASE_URL
-        value: "https://devdna-vjy0.onrender.com,https://devdna-1.onrender.com,https://devdna.onrender.com"
+        value: "https://devdna-vjy0.onrender.com"
     routes:
       - type: rewrite
         source: /*
