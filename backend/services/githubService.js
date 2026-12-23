@@ -264,7 +264,10 @@ async function githubRequest(pathname, searchParams = {}, options = {}) {
     });
     return markStale(cached.payload);
   }
-  const flightKey = forceRevalidate ? `revalidate:${key}` : key;
+  // All callers share one in-flight request per canonical resource. This also
+  // deduplicates simultaneous manual refreshes instead of allowing each force
+  // refresh to consume another GitHub request.
+  const flightKey = key;
   if (inFlight.has(flightKey)) { diagnostics.deduplicated += 1; return inFlight.get(flightKey); }
   diagnostics.cacheMisses += 1;
   void recordResourceSync("attempt", resource, cacheScope(pathname, searchParams, resource));
