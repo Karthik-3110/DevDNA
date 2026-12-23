@@ -62,6 +62,14 @@
     max-width: 100%;
     overflow-x: auto;
   }
+
+  /* CodeViewer owns scrolling on the full-height pane. Keeping overflow on
+     the wrapper anchors the horizontal scrollbar at the bottom of the pane
+     instead of directly below short source files. */
+  .devdna-code-highlight {
+    max-width: none !important;
+    overflow: visible !important;
+  }
 }
 
 @media (max-width: 639px) {

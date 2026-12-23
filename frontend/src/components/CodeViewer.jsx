@@ -226,6 +226,7 @@ export default function CodeViewer({ fileResult, loading, error, fillHeight = fa
         aria-label="Source code"
       >
         <SyntaxHighlighter
+          className="devdna-code-highlight"
           language={language}
           style={vscDarkPlus}
           showLineNumbers
