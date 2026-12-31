@@ -1,3 +1,4 @@
+const {PREFETCH_FRESH_MS}=require("../config/sync");
 const User = require("../models/User");
 const { isDatabaseConnected } = require("../config/db");
 const { githubRequest, getGitHubErrorPayload, isStaleGitHubData, requirePersistentCache, getCachedDerived, cacheDerived } = require("../services/githubService");
@@ -120,12 +121,12 @@ async function saveUser(username, profile, repositories = undefined, syncStatus 
   // Omitting `repositories` preserves a previously prefetched list when only
   // profile fields are refreshed. It is never replaced with an empty array.
   const repositoryUpdate = Array.isArray(repositories) ? { repositories } : {};
-  await User.findOneAndUpdate(
+  await User.updateOne(
     { githubUsername: normalizeUsername(username) },
     { githubUsername: normalizeUsername(username), ...profile, ...repositoryUpdate, fetchedAt: new Date(), syncStatus, lastSyncError },
     {
       upsert: true,
-      new: true,
+
       setDefaultsOnInsert: true,
     },
   );
@@ -195,7 +196,7 @@ function isGitHubError(error) {
 async function getUserProfile(request, response) {
   const username = request.params.username ? request.params.username.trim() : "";
 
-  if (!username) {
+  if (!/^[a-z0-9][a-z0-9-]{0,38}$/i.test(username)) {
     return response.status(400).json({
       message: "Username is required",
     });
@@ -216,12 +217,12 @@ async function getUserProfile(request, response) {
 
     // Fresh profile metadata is served for twelve hours.
     if (storedUser && isCacheFresh(storedUser)) {
-      void scheduleUserRepositoryPrefetch({
+      if(storedUser.reposPrefetchStatus!=="updated"||!(Date.now()-new Date(storedUser.reposPrefetchedAt).getTime()<PREFETCH_FRESH_MS)) void scheduleUserRepositoryPrefetch({
         githubId: storedUser.githubId,
         username: storedUser.login || username,
         reason: "profile-cache-hit",
       });
-      response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      response.setHeader?.("Cache-Control", "private, no-store");
       logTiming("profile-endpoint", startedAt, { id: request.requestId, source: "cache-fresh" });
       const warming = !hasPrefetchedRepos(storedUser);
       return response.json({
@@ -251,7 +252,7 @@ async function getUserProfile(request, response) {
     }
     const freshProfile = await refreshProfile(username, refresh);
     if (!refresh) {
-      response.setHeader?.("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      response.setHeader?.("Cache-Control", "private, no-store");
     }
     logTiming("profile-endpoint", startedAt, { id: request.requestId, source: "github" });
     return response.json(freshProfile);
@@ -301,9 +302,7 @@ async function refreshProfile(username, forceRevalidate = false) {
           .lean()
           .catch(() => null)
       : null;
-    if (canonicalLogin && canonicalLogin !== normalizeUsername(username) && isDatabaseConnected()) {
-      await User.deleteOne({ githubUsername: normalizeUsername(username) });
-    }
+
     const knownRepos = Array.isArray(storedRepos?.repositories) ? storedRepos.repositories : [];
     const profile = buildProfile(githubUser, knownRepos, socialAccounts);
     const stale = isStaleGitHubData(githubUser) || isStaleGitHubData(socialAccounts);
