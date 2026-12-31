@@ -9,7 +9,7 @@ const { connectDB, cancelDatabaseRetry, isDatabaseConnected } = require("./confi
 const userRoutes = require("./routes/userRoutes");
 const repositoryRoutes = require("./routes/repositoryRoutes");
 const webhookRoutes = require("./routes/webhookRoutes");
-const { getGitHubDiagnostics, verifyGitHubToken } = require("./services/githubService");
+const { getGitHubDiagnostics } = require("./services/githubService");
 const { startBackgroundWorker, stopBackgroundWorker } = require("./services/backgroundJobService");
 const { logTiming } = require("./utils/timing");
 
@@ -39,7 +39,9 @@ app.use((request, response, next) => {
 });
 
 function normalizeOrigin(value) {
-  return String(value || "").trim().replace(/\/+$/, "");
+  return String(value || "")
+    .trim()
+    .replace(/\/+$/, "");
 }
 
 function getAllowedOrigins() {
@@ -56,12 +58,6 @@ const allowedOrigins = getAllowedOrigins();
 
 connectDB();
 startBackgroundWorker();
-
-verifyGitHubToken().then((result) => {
-  if (!result.configured) console.warn("GITHUB_TOKEN is not configured; GitHub API limits will be low.");
-  else if (!result.valid) console.error("GITHUB_TOKEN was rejected by GitHub. Requests will not fall back to unauthenticated mode.");
-  else console.log("GitHub token verified.");
-});
 
 app.use(
   cors({
@@ -80,15 +76,34 @@ app.use(
     },
   }),
 );
+if (process.env.RENDER === "true") app.set("trust proxy", 1);
+const { rateLimit } = require("express-rate-limit");
+app.use("/api", require("compression")());
+app.use(
+  ["/api/users", "/api/repos", "/api/session", "/api/compare", "/api/search"],
+  rateLimit({
+    windowMs: 60000,
+    limit: 180,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: { code: "RATE_LIMIT", message: "Please try again shortly." },
+  }),
+);
 app.use(
   express.json({
+    limit: "2mb",
     verify(request, _response, buffer) {
-      request.rawBody = buffer;
+      if (request.path.startsWith("/api/webhooks/")) request.rawBody = buffer;
     },
   }),
 );
 app.use((error, request, response, next) => {
-  if (error?.message?.startsWith("CORS blocked")) return response.status(403).json({ message: "Request origin is not allowed." });
+  if (error.type === "entity.too.large")
+    return response.status(413).json({ code: "BODY_TOO_LARGE", message: "Request exceeds the 2 MB limit." });
+  if (error.type === "entity.parse.failed")
+    return response.status(400).json({ code: "INVALID_JSON", message: "Invalid request." });
+  if (error?.message?.startsWith("CORS blocked"))
+    return response.status(403).json({ message: "Request origin is not allowed." });
   return next(error);
 });
 
@@ -119,6 +134,7 @@ app.get("/api/github/diagnostics", (request, response) => {
   return response.json(getGitHubDiagnostics());
 });
 
+app.use("/api", require("./routes/sessionRoutes"));
 app.use("/api/users", userRoutes);
 app.use("/api/repos", repositoryRoutes);
 app.use("/api/webhooks", webhookRoutes);
