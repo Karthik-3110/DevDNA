@@ -6,7 +6,7 @@ const RepositorySnapshot = require("../models/RepositorySnapshot");
 const { isDatabaseConnected } = require("../config/db");
 const { githubRequest, invalidateCacheByScope, classifySyncError } = require("./githubService");
 const { enqueueJob } = require("./backgroundJobService");
-const { isAnalyzable, languageFor } = require("../utils/architecture/fileClassifier");
+const { isAnalyzable, languageFor,priority } = require("../utils/architecture/fileClassifier");
 const { mongoWriteLog } = require("../utils/mongoWriteLogger");
 const { planSnapshotFiles, isCompareComplete, summarizeCompare } = require("../utils/snapshotPlanner");
 const { logTiming } = require("../utils/timing");
@@ -63,15 +63,15 @@ async function resolveCommit(owner, repository, branch) {
   return branchData?.commit?.sha || "";
 }
 
-async function getActiveSnapshot(owner, repository, branch) {
+async function getActiveSnapshot(owner, repository, branch, projection = null) {
   if (!isDatabaseConnected()) return null;
   const stateService = require("./repositorySyncStateService");
   const state = await stateService.getSyncState(owner, repository, branch).catch(() => null);
   if (state?.activeSnapshotId) {
-    const active = await RepositorySnapshot.findOne({ _id: state.activeSnapshotId, status: "ready" }).lean();
+    const active = await RepositorySnapshot.findOne({ _id: state.activeSnapshotId, status: "ready" }, projection).lean();
     if (active) return active;
   }
-  return RepositorySnapshot.findOne({ ...identityQuery(owner, repository, branch), status: "ready" })
+  return RepositorySnapshot.findOne({ ...identityQuery(owner, repository, branch), status: "ready" }, projection)
     .sort({ syncedAt: -1, createdAt: -1 })
     .lean();
 }
@@ -80,11 +80,11 @@ async function getSnapshotStatus(owner, repository, branch, commitSha = "") {
   if (!isDatabaseConnected()) return null;
   const query = identityQuery(owner, repository, branch);
   if (commitSha) {
-    return RepositorySnapshot.findOne({ ...query, commitSha }).sort({ syncedAt: -1 }).lean();
+    return RepositorySnapshot.findOne({ ...query, commitSha },"-files").sort({ syncedAt: -1 }).lean();
   }
-  const active = await getActiveSnapshot(owner, repository, branch);
+  const active = await getActiveSnapshot(owner, repository, branch, "-files");
   if (active) return active;
-  return RepositorySnapshot.findOne(query).sort({ status: -1, syncedAt: -1, createdAt: -1 }).lean();
+  return RepositorySnapshot.findOne(query,"-files").sort({ status: -1, syncedAt: -1, createdAt: -1 }).lean();
 }
 
 async function queueSnapshot(owner, repository, branch, knownCommit = "", options = {}) {
@@ -116,7 +116,7 @@ async function queueSnapshot(owner, repository, branch, knownCommit = "", option
     snapshot = await RepositorySnapshot.findOneAndUpdate(
       { owner: cleanOwner, repository: cleanRepo, branch: cleanBranch, commitSha: sha },
       { $setOnInsert: { status: "queued", files: [], baseCommitSha: options.baseCommitSha || "" }, $set: { error: "" } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
   } else if (existing.status !== "syncing") {
     snapshot = await RepositorySnapshot.findOneAndUpdate(
@@ -128,7 +128,7 @@ async function queueSnapshot(owner, repository, branch, knownCommit = "", option
           baseCommitSha: options.baseCommitSha || existing.baseCommitSha || "",
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     ).lean();
   }
 
@@ -275,7 +275,8 @@ async function createSnapshot({ owner, repository, branch, commitSha, baseCommit
     const reuseByPath = new Map(plan.reuse.map((item) => [item.path, item]));
     const planned = [];
     let estimatedBytes = 0;
-    let omittedForBudget = 0;
+    plan.candidates.sort((a,b)=>priority(b.path)-priority(a.path))
+    let omittedForBudget = treeEntries.filter(file=>file.type==="blob"&&Number(file.size)>MAX_FILE_BYTES&&!EXCLUDED.test(file.path)&&isAnalyzable(file)).length;
     for (const entry of plan.candidates) {
       if (planned.length >= MAX_FILES) {
         omittedForBudget += 1;
@@ -395,7 +396,7 @@ async function createSnapshot({ owner, repository, branch, commitSha, baseCommit
           error: "",
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     ).lean();
 
     if (!publishedSnapshot) {
@@ -455,13 +456,6 @@ async function createSnapshot({ owner, repository, branch, commitSha, baseCommit
       console.warn("Architecture warm-up queue failed:", architectureError.message);
     }
 
-    await enqueueJob("index", `index:${owner.toLowerCase()}/${repository.toLowerCase()}@${branch}:${commitSha}`, {
-      owner,
-      repository,
-      branch,
-      commitSha,
-    });
-
     return { status: "ready", published: true, files: finalFiles, changeSummary };
   } catch (error) {
     const message = String(error.message || error).slice(0, 500);
@@ -495,8 +489,10 @@ async function readSnapshotFiles(owner, repository, branch, commitSha = "") {
   const store = bucket();
 
   const filesList = snapshot.files || [];
-  const files = await Promise.all(
-    filesList.map(async (file) => {
+  const files=[]
+  // Leave database connections available for interactive API requests.
+  for(let i=0;i<filesList.length;i+=8){
+    const batch=await Promise.all(filesList.slice(i,i+8).map(async (file) => {
       try {
         const chunks = [];
         await finished(store.openDownloadStream(file.storageId).on("data", (chunk) => chunks.push(chunk)));
@@ -507,6 +503,8 @@ async function readSnapshotFiles(owner, repository, branch, commitSha = "") {
     }),
   );
 
+    files.push(...batch)
+  }
   return { snapshot, files: files.filter(Boolean) };
 }
 

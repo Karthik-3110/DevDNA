@@ -112,6 +112,7 @@ function buildSyncMetadata(state, options = {}) {
 
   return {
     lastSyncedAt: toIso(lastSyncedAt),
+    lastContentUpdatedAt:toIso(state?.lastContentUpdatedAt),
     lastCheckedAt: toIso(state?.lastCheckedAt),
     isStale,
     syncStatus: normalizeSyncStatus(state, { snapshotStatus, repositoryStale }),
@@ -168,10 +169,10 @@ async function ensureSyncState(owner, repository, branch, { defaultBranch = fals
   const state = await RepositorySyncState.findOneAndUpdate(
     { key },
     update,
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
   ).lean();
 
-  if (markAccessed) {
+  if (markAccessed && timeValue(state?.lastAccessedAt)<now.getTime()-ACCESS_TOUCH_INTERVAL_MS) {
     // Best-effort, throttled access marker for the active-window policy.
     await RepositorySyncState.updateOne(
       { key, lastAccessedAt: { $lt: new Date(now.getTime() - ACCESS_TOUCH_INTERVAL_MS) } },
@@ -216,7 +217,7 @@ async function claimOpenCheck(owner, repository, branch) {
       $or: [{ lastOpenCheckAt: null }, { lastOpenCheckAt: { $lt: cutoff } }],
     },
     { $set: { lastOpenCheckAt: now, syncStatus: "queued" } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -233,7 +234,7 @@ async function markSyncQueued(owner, repository, branch, { reason = "" } = {}) {
         lastErrorCode: "",
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -244,7 +245,7 @@ async function clearQueuedStatus(owner, repository, branch) {
   return RepositorySyncState.findOneAndUpdate(
     { key: branchStateKey(owner, repository, branch), syncStatus: "queued" },
     { $set: { syncStatus: "idle" } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -267,7 +268,7 @@ async function setSyncProgress(owner, repository, branch, progress) {
           : null,
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -282,7 +283,7 @@ async function markSyncStarted(owner, repository, branch) {
         syncProgress: { stage: "checking", current: 0, total: 0, updatedAt: new Date().toISOString() },
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -304,7 +305,7 @@ async function markSyncChecked(owner, repository, branch, { latestCommitSHA = ""
         nextSyncAt: new Date(now.getTime() + SYNC_INTERVAL_MS),
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -324,7 +325,7 @@ async function markSyncObserved(owner, repository, branch, { latestCommitSHA, sy
         ...(changeSummary ? { changeSummary } : {}),
       },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -349,6 +350,7 @@ async function markSnapshotPublished(owner, repository, branch, commitSha, { sna
         previousCommitSHA: previousActive,
         activeSnapshotId: snapshotId,
         lastSyncedAt: now,
+        ...(previousActive!==commitSha?{lastContentUpdatedAt:now}:{}),
         lastCheckedAt: now,
         lastAttemptedAt: now,
         nextSyncAt: new Date(now.getTime() + SYNC_INTERVAL_MS),
@@ -415,7 +417,7 @@ async function markSyncFailed(owner, repository, branch, error, { status = null,
       },
       $inc: { consecutiveFailures: 1 },
     },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
 }
 
@@ -479,7 +481,7 @@ async function acquireBranchLock(owner, repository, branch, holder, ttlMs = BRAN
       $or: [{ syncLockUntil: null }, { syncLockUntil: { $lte: now } }],
     },
     { $set: { syncLockUntil: new Date(now.getTime() + ttlMs), syncLockOwner: token } },
-    { new: true },
+    { returnDocument: "after" },
   ).lean();
   return state ? token : null;
 }

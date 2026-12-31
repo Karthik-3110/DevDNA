@@ -168,7 +168,7 @@ async function enqueueJob(type, key, payload, options = {}) {
         error: "",
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
   ).lean();
   mongoWriteLog("backgroundjobs", "queued", { type, key });
   // Activity ends idle backoff: reset the claim delay and re-arm the poll
@@ -176,7 +176,7 @@ async function enqueueJob(type, key, payload, options = {}) {
   // are picked up promptly, then claim immediately as before.
   resetIdleBackoff();
   scheduleClaimPoll(CLAIM_MIN_IDLE_MS);
-  void processJobs();
+  void processJobs().catch(()=>console.warn("Job processing interrupted. Pending work will be retried."));
   return job;
 }
 
@@ -199,7 +199,7 @@ async function claimJob() {
       ],
     },
     { $set: { status: "running", lockedUntil: new Date(Date.now() + JOB_LOCK_MS) }, $inc: { attempts: 1 } },
-    { sort: { createdAt: 1 }, new: true },
+    { sort: { createdAt: 1 }, returnDocument: "after" },
   );
 }
 

@@ -159,7 +159,7 @@ async function syncUserProfile(username, { force = false, priority = "background
         syncStatus: status,
         lastSyncError: "",
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     );
     mongoWriteLog("users", "synced-profile", { username: canonicalLogin, repos: repos.length, syncStatus: status });
   }
@@ -273,9 +273,11 @@ async function scheduleRepositorySync(owner, repository, branch = "", { reason =
   };
 }
 
-async function getRepositorySyncMetadata(owner, repository, branch) {
-  const state = await syncState.getSyncState(owner, repository, branch).catch(() => null);
-  const snapshot = await getSnapshotStatus(owner, repository, branch).catch(() => null);
+async function getRepositorySyncMetadata(owner, repository, branch, knownSnapshot, knownState) {
+  const [state,snapshot] = await Promise.all([
+    knownState || syncState.getSyncState(owner, repository, branch).catch(() => null),
+    knownSnapshot === undefined ? getSnapshotStatus(owner, repository, branch).catch(() => null) : knownSnapshot,
+  ]);
   const metadata = syncState.buildSyncMetadata(state, {
     snapshotStatus: snapshot?.status || "",
   });
@@ -308,6 +310,7 @@ async function maybeCheckFreshness(owner, repository, branch, { reason = "open" 
   if (!isDatabaseConnected() || !owner || !repository || !branch) return { queued: false };
   const state = await syncState.getSyncState(owner, repository, branch).catch(() => null);
   if (!state) return { queued: false };
+  if(state.syncStatus==="ready" && state.activeCommitSHA && Date.now()-new Date(state.lastCheckedAt).getTime()<require("../config/sync").OPEN_CHECK_MIN_INTERVAL_MS)return {queued:false,reason:"recently-checked"};
   if (state.syncStatus === "syncing" || state.syncStatus === "checking" || state.syncStatus === "queued") {
     return { queued: false, reason: "already-active" };
   }

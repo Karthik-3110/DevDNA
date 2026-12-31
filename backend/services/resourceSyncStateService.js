@@ -64,7 +64,7 @@ async function recordResourceSuccess(owner, repository, resource, branch = "") {
         consecutiveFailures: 0,
       },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
   ).lean();
 }
 
@@ -91,7 +91,7 @@ async function recordResourceFailure(owner, repository, resource, branch, error)
       },
       $inc: { consecutiveFailures: 1 },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
   ).lean();
 }
 
@@ -141,7 +141,7 @@ async function recordResourceAttempt(owner, repository, resource, branch = "") {
       },
       $set: { syncStatus: "checking", lastAttemptedAt: now },
     },
-    { upsert: true, new: true, setDefaultsOnInsert: true },
+    { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
   ).lean();
 }
 

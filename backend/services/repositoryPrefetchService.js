@@ -77,7 +77,7 @@ async function scheduleUserRepositoryPrefetch({ githubId = null, username = "", 
     const id = Number(githubId) || null;
     const key = prefetchJobKey(id, cleanUsername);
     const user = await User.findOne({ githubUsername: normalize(cleanUsername) })
-      .select("githubId repositories reposPrefetchedAt reposPrefetchStatus reposPrefetchCheckedAt")
+      .select({githubId:1,repositories:{$slice:1},reposPrefetchedAt:1,reposPrefetchStatus:1,reposPrefetchCheckedAt:1})
       .lean();
 
     if (isFreshPrefetch(user)) return { queued: false, reason: "fresh" };
@@ -297,7 +297,7 @@ async function runUserRepositoryPrefetch(payload = {}) {
           reposPrefetchError: "",
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     );
 
     mongoWriteLog("users", "prefetched-repositories", {

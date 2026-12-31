@@ -247,7 +247,7 @@ function buildUrl(pathname, searchParams) { const url = new URL(`${GITHUB_API_UR
 
 async function githubRequest(pathname, searchParams = {}, options = {}) {
   const resource = options.resourceType || resourceFor(pathname); const key = canonical(pathname, searchParams); const cached = options.noCache ? null : await readCache(key);
-  const forceRevalidate = Boolean(options.revalidate || options.force);
+  const forceRevalidate = Boolean(options.revalidate || options.force || (options.requireFresh && cached && Date.now()-new Date(cached.fetchedAt).getTime()>60000));
   if (cached && !forceRevalidate && new Date(cached.freshUntil).getTime() > Date.now()) {
     diagnostics.cacheHits += 1;
     void recordResourceSync("validated", resource, cacheScope(pathname, searchParams, resource));
@@ -256,7 +256,7 @@ async function githubRequest(pathname, searchParams = {}, options = {}) {
   // A repository page must never wait for GitHub when any valid cached copy
   // exists. `allowExpiredCache` extends stale-while-revalidate beyond the
   // normal stale window and refreshes in the background instead.
-  if (cached && (new Date(cached.staleUntil).getTime() > Date.now() || options.allowExpiredCache) && !forceRevalidate) {
+  if (cached && !options.requireFresh && (new Date(cached.staleUntil).getTime() > Date.now() || options.allowExpiredCache) && !forceRevalidate) {
     diagnostics.cacheHits += 1; diagnostics.staleServed += 1;
     if (isDatabaseConnected()) GitHubCache.updateOne({ key }, { $set: { syncStatus: "syncing" } }).catch(() => null);
     githubRequest(pathname, searchParams, { ...options, revalidate: true, priority: "background" }).catch(async (error) => {
@@ -291,7 +291,7 @@ async function githubRequest(pathname, searchParams = {}, options = {}) {
       if (cached && new Date(cached.staleUntil).getTime() > Date.now() && error.isGitHubError && ![401, 404].includes(error.status)) {
         // The stale-while-revalidate caller records a failed state. Its
         // foreground sibling still receives the previously cached payload.
-        if (forceRevalidate && !options.allowStaleOnFailure) throw error;
+        if (options.requireFresh || forceRevalidate && !options.allowStaleOnFailure) throw error;
         diagnostics.staleServed += 1; return markStale(cached.payload);
       }
       throw error;
