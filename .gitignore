@@ -22,3 +22,8 @@ dist/
 
 # Preview verification scratch
 frontend/verification/preview/.work/
+
+*firebase-adminsdk*.json
+*serviceAccount*.json
+*service-account*.json
+*.pem
