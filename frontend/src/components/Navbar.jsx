@@ -1,6 +1,8 @@
 import { Github, GitCompareArrows, ScanSearch, Info } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import {Account} from "./Auth";
+import {compareIntent} from "../lib/intent";
 import BrandLogo from "./BrandLogo";
 
 const LINKS = [
@@ -142,12 +144,12 @@ export default function Navbar() {
           />
 
           {LINKS.map(({ to, label, icon: Icon }, i) => (
-            <div key={to} ref={(el) => { linkRefs.current[to] = el; }} onMouseEnter={() => setHovered(to)}>
+            <div key={to} ref={(el) => { linkRefs.current[to] = el; }} onMouseEnter={() => {setHovered(to);if(to==="/compare")compareIntent()}}>
               <div {...drop(["delay-100", "delay-200", "delay-300"][i])}>
                 <NavLink
                   to={to}
                   end={to === "/"}
-                  onFocus={() => setHovered(to)}
+                  onFocus={() => {setHovered(to);if(to==="/compare")compareIntent()}}
                   onBlur={() => setHovered(null)}
                   className={({ isActive }) =>
                     `group relative flex h-12 items-center gap-2.5 overflow-hidden px-4 text-sm font-medium transition-colors duration-300 ${focusStyle} ${isActive ? "text-white" : "text-slate-400 hover:text-white"}`
@@ -169,8 +171,8 @@ export default function Navbar() {
           ))}
         </nav>
 
-        {/* GitHub Action */}
-        <div className="hidden border-l border-[#233654] pl-3 md:block">
+        <div className="ml-auto flex items-center gap-2"><Account/>
+        <div className="hidden border-l border-[#233654] pl-3 lg:block">
           <div {...drop("delay-500")}>
             <a
               href="https://github.com"
@@ -201,6 +203,7 @@ export default function Navbar() {
           </span>
         </button>
 
+        </div>
         {/* Scroll progress */}
         <span
           ref={progressRef}

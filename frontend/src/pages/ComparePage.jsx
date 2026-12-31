@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowRight, Code2, GitCompareArrows, Github, Loader2, Users, FolderGit2 } from "lucide-react";
 import SiteLayout from "../components/SiteLayout";
-import { fetchProfileCard } from "../lib/githubApi";
+import {useAuth} from "../components/Auth";
+import { compareProfiles } from "../lib/githubApi";
 import { getProfileErrorMessage } from "../lib/profileErrors";
-import { ErrorState, SectionSkeleton } from "../components/UIStates";
+import { ErrorState, Skeleton } from "../components/UIStates";
 
 const COMPARISON_ROWS = [
   { label: "Repositories", key: "repos" },
@@ -242,36 +243,47 @@ export default function ComparePage() {
   const [username2, setUsername2] = useState("gaearon");
   const [user1, setUser1] = useState(null);
   const [user2, setUser2] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const {prompt}=useAuth();
+  const attempt=useRef();
   const [error, setError] = useState("");
   const [formError, setFormError] = useState("");
-  const requestId = useRef(0);
+  const grid="grid w-full min-w-0 grid-cols-1 gap-5 lg:grid-cols-2"
+  const requestId = useRef(0), active=useRef();
+  function cancel(){
+    requestId.current++;
+    active.current?.abort();active.current=null;setLoading(false);
+    setUser1(null);setUser2(null);setError("")
+  }
 
   async function loadComparison(firstUsername, secondUsername) {
+    if(active.current)return;
+    active.current=new AbortController();
     const currentRequest = ++requestId.current;
     setLoading(true);
     setError("");
     try {
-      const [firstProfile, secondProfile] = await Promise.all([
-        fetchProfileCard(firstUsername),
-        fetchProfileCard(secondUsername),
-      ]);
+      const pair=firstUsername+"/"+secondUsername;
+      if(attempt.current?.pair!==pair)attempt.current={pair,key:crypto.randomUUID()};
+      const [firstProfile,secondProfile]=await compareProfiles(firstUsername,secondUsername,attempt.current.key,active.current.signal);
       if (currentRequest !== requestId.current) return;
+      attempt.current=null;
       setUser1(firstProfile);
       setUser2(secondProfile);
     } catch (loadError) {
       if (currentRequest !== requestId.current) return;
+      if(loadError.code==="COMPARISON_LIMIT_REACHED")return prompt("compare",()=>loadComparison(firstUsername,secondUsername));
       setError(getProfileErrorMessage(loadError, "Unable to compare GitHub profiles right now."));
       setUser1(null);
       setUser2(null);
     } finally {
-      if (currentRequest === requestId.current) setLoading(false);
+      if (currentRequest === requestId.current){active.current=null;setLoading(false);}
     }
   }
 
   useEffect(() => {
-    loadComparison("octocat", "gaearon");
-    return () => { requestId.current += 1; };
+
+    return () => { requestId.current += 1;active.current?.abort(); };
   }, []);
 
   async function handleCompare(event) {
@@ -292,8 +304,8 @@ export default function ComparePage() {
     e.currentTarget.style.setProperty("--y", `${e.clientY - box.top}px`);
   };
 
-  const changeFirst = (v) => { setUsername1(v); setFormError(""); };
-  const changeSecond = (v) => { setUsername2(v); setFormError(""); };
+  const changeFirst = (v) => { cancel();setUsername1(v); setFormError(""); };
+  const changeSecond = (v) => { cancel();setUsername2(v); setFormError(""); };
 
   return (
     <SiteLayout showFooter={false}>
@@ -348,7 +360,7 @@ export default function ComparePage() {
             </section>
           </Reveal>
 
-          {loading && <div className="mt-7"><SectionSkeleton cards={2} /></div>}
+          {loading && <div className="mt-9" role="status"><p className="mb-5 flex h-16 items-center text-sm text-slate-600">Comparing developer profiles…</p><div className={grid}>{[1,2].map(i=><div key={i} className="overflow-hidden rounded-xl border border-blue-100 bg-white"><Skeleton className="h-36"/><div className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 sm:p-5">{[1,2,3,4,5,6].map(j=><Skeleton key={j} className="h-20"/>)}</div></div>)}</div></div>}
 
           {!loading && error && (
             <div className="mt-7">
@@ -368,7 +380,7 @@ export default function ComparePage() {
                 </p>
               </Reveal>
 
-              <div className="grid min-w-0 gap-5 xl:grid-cols-2">
+              <div className={grid}>
                 <Reveal><DeveloperCard user={user1} /></Reveal>
                 <Reveal delay="delay-150"><DeveloperCard user={user2} /></Reveal>
               </div>

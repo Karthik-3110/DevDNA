@@ -1,3 +1,6 @@
+import {mapProfileToCard} from "../lib/githubApi";
+import {useSearch} from "../lib/useSearch";
+import {useAuth} from "../components/Auth";
 import {
   Activity,
   ArrowUpRight,
@@ -199,6 +202,7 @@ export default function DashboardPage() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const selectedUser = searchParams.get("user") || "octocat";
+  const [retry,setRetry]=useState(0);
   const requestedSection = searchParams.get("section");
 
   const [profile, setProfile] = useState(null);
@@ -237,6 +241,11 @@ export default function DashboardPage() {
     };
   }, [quickSearchOpen]);
 
+  const [searching,submit]=useSearch(setQuickSearchError,data=>{
+    setQuickSearchOpen(false);
+    setQuickUsername("");
+    if(selectedUser.toLowerCase()===data.login.toLowerCase()){setProfile(mapProfileToCard(data));setError("");setRetry(n=>n+1)}
+  })
   const handleQuickSearchSubmit = (event) => {
     event.preventDefault();
     const clean = quickUsername.trim().replace(/^@/, "");
@@ -248,10 +257,7 @@ export default function DashboardPage() {
       setQuickSearchError("Please enter a valid GitHub username.");
       return;
     }
-    setQuickSearchError("");
-    setQuickSearchOpen(false);
-    setQuickUsername("");
-    navigate(`/dashboard?user=${encodeURIComponent(clean)}`);
+    submit(clean);
   };
 
   useEffect(() => {
@@ -274,7 +280,8 @@ export default function DashboardPage() {
     let live = true;
     const controller = new AbortController();
     setLoading(true);
-    setLoadingMessage("Fetching GitHub profile information...");
+    setLoadingMessage("Fetching GitHub profile…");
+    const slow=window.setTimeout(()=>{if(live)setLoadingMessage("This is taking a little longer than expected.")},8000);
     setError("");
     setProfile(null);
 
@@ -298,14 +305,16 @@ export default function DashboardPage() {
         }
       })
       .finally(() => {
+        window.clearTimeout(slow);
         if (live) setLoading(false);
       });
 
     return () => {
       live = false;
+      window.clearTimeout(slow);
       controller.abort();
     };
-  }, [selectedUser]);
+  }, [selectedUser,retry]);
 
   useEffect(() => {
     let live = true;
@@ -336,7 +345,7 @@ export default function DashboardPage() {
       live = false;
       controller.abort();
     };
-  }, [selectedUser]);
+  }, [selectedUser,retry]);
 
   const languages = useMemo(
     () => [
@@ -392,8 +401,8 @@ export default function DashboardPage() {
     content = (
       <ErrorState
         title="Profile unavailable"
-        message={error}
-        onRetry={() => navigate(0)}
+        message={quickSearchError||error}
+        onRetry={() => /search/i.test(error)?submit(selectedUser):setRetry(n=>n+1)}
       />
     );
   } else if (activeSection === "overview") {
@@ -454,7 +463,7 @@ export default function DashboardPage() {
             <PageHeader
               profile={profile}
               selectedUser={selectedUser}
-              quickSearchOpen={quickSearchOpen}
+              searching={searching} quickSearchOpen={quickSearchOpen}
               setQuickSearchOpen={setQuickSearchOpen}
               quickUsername={quickUsername}
               setQuickUsername={setQuickUsername}
@@ -476,7 +485,7 @@ export default function DashboardPage() {
 function PageHeader({
   profile,
   selectedUser,
-  quickSearchOpen,
+  searching, quickSearchOpen,
   setQuickSearchOpen,
   quickUsername,
   setQuickUsername,
@@ -570,7 +579,7 @@ function PageHeader({
                 className="h-full min-w-0 flex-1 border-0 bg-transparent text-sm text-[#08152f] outline-none placeholder:text-slate-400 focus:outline-none focus:ring-0"
               />
               <button
-                type="submit"
+                type="submit" disabled={searching} aria-busy={searching}
                 aria-label="Search"
                 className="group flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white transition-all duration-200 hover:bg-[#08152f] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#06BCD4]"
               >
@@ -1199,6 +1208,7 @@ function Repositories({
 }
 
 function ActivityPanel({ profile, repositories, loading }) {
+ const {isRegistered,prompt}=useAuth(),navigate=useNavigate();
   if (loading) return <SectionSkeleton cards={3} />;
 
   const updated = [...repositories].sort(sorters.updated).slice(0, 8);
@@ -1259,7 +1269,7 @@ function ActivityPanel({ profile, repositories, loading }) {
                       <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 origin-top scale-y-0 rounded-full bg-gradient-to-b from-[#2563EB] to-[#06BCD4] transition-transform duration-300 group-hover:scale-y-100" />
                       <div className="min-w-0">
                         {owner ? (
-                          <Link
+                          <Link onClick={e=>{if(!isRegistered){e.preventDefault();const path="/repository/"+encodeURIComponent(owner)+"/"+encodeURIComponent(repository.name);prompt("repo",()=>navigate(path))}}}
                             to={`/repository/${encodeURIComponent(owner)}/${encodeURIComponent(repository.name)}`}
                             className="truncate text-sm font-bold text-slate-800 transition-colors hover:text-blue-700"
                           >

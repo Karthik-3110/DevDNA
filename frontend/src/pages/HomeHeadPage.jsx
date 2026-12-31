@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
+import {useSearch} from "../lib/useSearch";
+import {useAuth} from "../components/Auth";
+import { searchIntent } from "../lib/intent";
+import { lazy,Suspense,useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Activity, ArrowDown, ArrowRight, ArrowUpRight, Loader2, BarChart3, Building2,
   CalendarDays, GitFork, MapPin, Sparkles, Star,
 } from "lucide-react";
 import SiteLayout from "../components/SiteLayout";
-import HomeMiddlePage from "./HomeMiddlePage";
-import HomeBottomPage from "./HomeBottomPage";
+const HomeMiddlePage=lazy(()=>import("./HomeMiddlePage"));
+const HomeBottomPage=lazy(()=>import("./HomeBottomPage"));
 
 /* ─── Sample data ─── */
 const PROFILE = {
@@ -118,16 +121,31 @@ export default function HomeHeadPage() {
   const [username, setUsername] = useState("");
   const [error, setError] = useState("");
   const navigate = useNavigate();
+  const {prompt,isRegistered}=useAuth();
+  function openSample(repo){
+    const path="/repository/"+encodeURIComponent(PROFILE.username)+"/"+encodeURIComponent(repo.name);
+    if(!isRegistered)return prompt("repo",()=>navigate(path))
+    navigate(path)
+  }
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     const frame = requestAnimationFrame(() => setMounted(true));
     return () => cancelAnimationFrame(frame);
   }, []);
   const [reportRef, shown] = useInView();
-  const [loading, setLoading] = useState(false);
-  const timer = useRef(null);
+  const [loading, submit] = useSearch(setError);
+
   const nextRef = useRef(null);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const [below,setBelow]=useState(false)
+  useEffect(()=>{
+    if(!window.IntersectionObserver){setBelow(true);return}
+    const observer=new IntersectionObserver(entries=>{
+      if(entries[0].isIntersecting){setBelow(true);observer.disconnect()}
+    },{rootMargin:"120px"})
+    observer.observe(nextRef.current)
+    return ()=>observer.disconnect()
+  },[])
+
 
   const scrollToNext = () =>
     nextRef.current?.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth" });
@@ -140,13 +158,9 @@ export default function HomeHeadPage() {
     if (loading) return;
     const clean = value.trim().replace(/^@/, "");
     if (!clean) return fail("Please enter a GitHub username.");
-    if (!/^[a-zA-Z0-9-]+$/.test(clean)) return fail("Use only letters, numbers and hyphens.");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(clean)) return fail("Use only letters, numbers and hyphens.");
     setError("");
-    setLoading(true);
-    timer.current = setTimeout(
-      () => navigate(`/dashboard?user=${encodeURIComponent(clean)}`),
-      prefersReducedMotion() ? 0 : 450
-    );
+    setUsername(clean);submit(clean);
   };
 
   const handleSubmit = (e) => { e.preventDefault(); analyzeProfile(); };
@@ -221,7 +235,7 @@ export default function HomeHeadPage() {
                   >
                     <span className="flex items-center pl-4 font-mono text-lg text-cyan-400" aria-hidden="true">@</span>
                     <input
-                      id="github-username"
+                      id="github-username" onFocus={searchIntent}
                       type="text"
                       value={username}
                       onChange={(e) => { setUsername(e.target.value); if (error) setError(""); }}
@@ -238,7 +252,7 @@ export default function HomeHeadPage() {
                       disabled={loading}
                       className={`${BTN} group m-1 flex shrink-0 items-center gap-2 bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-cyan-400 hover:text-[#08152f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300`}
                     >
-                      <span className="hidden sm:inline">{loading ? "Reading…" : "Read profile"}</span>
+                      <span className="hidden sm:inline">{loading ? "Finding GitHub profile…" : "Read profile"}</span>
                       <span className="sm:hidden">Go</span>
                       {loading
                         ? <Loader2 size={16} aria-hidden="true" className="animate-spin" />
@@ -415,7 +429,7 @@ export default function HomeHeadPage() {
               <div className={`mt-7 flex flex-wrap gap-3 delay-[380ms] ${rise(shown)}`}>
                 <button
                   type="button"
-                  onClick={() => navigate(`/dashboard?user=${PROFILE.username}`)}
+                  onClick={() => analyzeProfile(PROFILE.username)}
                   className={`${BTN} group flex items-center gap-2 bg-blue-600 px-5 py-3 text-sm font-semibold text-white hover:bg-[#08152f] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400`}
                 >
                   Open sample dashboard
@@ -442,20 +456,16 @@ export default function HomeHeadPage() {
           </div>
         </section>
 
-        <div ref={nextRef} className="scroll-mt-20">
-          <HomeMiddlePage
+        <div ref={nextRef} className="min-h-screen scroll-mt-20">
+          {below&&<Suspense fallback={<div className="min-h-screen"/>}><HomeMiddlePage
             username={PROFILE.username}
             repositories={homeRepos}
-            onOpenRepository={(repo) =>
-              navigate(`/repository/${encodeURIComponent(PROFILE.username)}/${encodeURIComponent(repo.name)}`)
-            }
+            onOpenRepository={openSample}
             onExploreArchitecture={() =>
-              navigate(`/dashboard?user=${encodeURIComponent(PROFILE.username)}`)
+              analyzeProfile(PROFILE.username)
             }
-          />
+          /><HomeBottomPage /></Suspense>}
         </div>
-
-        <HomeBottomPage />
       </div>
     </SiteLayout>
   );

@@ -1,3 +1,8 @@
+import {useRef,useEffect,useState} from "react";
+import {useNavigate} from "react-router-dom";
+import {prepare} from "../lib/intent";
+import {openRepository,fetchBranches} from "../lib/githubApi";
+import {useAuth} from "./Auth";
 import {
   ArrowUpRight,
   CalendarDays,
@@ -64,6 +69,31 @@ export default function RepositoryCard({ repository }) {
       ? `/repository/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
       : null;
 
+  const {prompt,isRegistered}=useAuth();
+  const navigate=useNavigate();
+  const timer=useRef(),live=useRef(true);
+  const [error,setError]=useState("");
+  const [opening,setOpening]=useState(false);
+  useEffect(()=>{live.current=true;return ()=>{live.current=false;clearTimeout(timer.current)}},[]);
+  function warm(){
+    if(!isRegistered)return prepare(()=>import("./AuthDialog"));
+    prepare(()=>import("../pages/RepositoryPage"));
+    // Metadata is already present on the list. Only warm permitted branches.
+    prepare(()=>fetchBranches(owner,name))
+  }
+  async function explore(e){
+    if(!isRegistered){e.preventDefault();return prompt("repo",()=>navigate(localPath))}
+    if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    if(opening)return;
+    setOpening(true);setError("");
+    import("../pages/RepositoryPage").catch(()=>{});
+    try{await openRepository(owner,name);if(live.current)navigate(localPath)}
+    catch(err){
+     if(!live.current)return;
+     if(err.name!=="AbortError")setError(err.message)
+    }finally{setOpening(false)}
+  }
   const externalUrl =
     repository?.htmlUrl ||
     repository?.html_url ||
@@ -88,7 +118,7 @@ export default function RepositoryCard({ repository }) {
   const issues = repository?.openIssues ?? repository?.open_issues_count;
 
   return (
-    <article className="group relative flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-[#dbe9f8] bg-white transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:shadow-[0_14px_32px_rgba(8,21,47,0.08)] motion-reduce:transition-none motion-reduce:hover:translate-y-0">
+    <article onMouseEnter={()=>{timer.current=setTimeout(warm,200)}} onMouseLeave={()=>clearTimeout(timer.current)} onFocus={warm} className="group relative flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-[#dbe9f8] bg-white transition-all duration-200 hover:-translate-y-0.5 hover:border-[#2563EB] hover:shadow-[0_14px_32px_rgba(8,21,47,0.08)] motion-reduce:transition-none motion-reduce:hover:translate-y-0">
       <div className="h-[2px] w-full origin-left scale-x-0 bg-[#06BCD4] transition-transform duration-300 group-hover:scale-x-100 motion-reduce:transition-none" />
 
       <div className="flex flex-1 flex-col p-5 sm:p-6">
@@ -179,10 +209,10 @@ export default function RepositoryCard({ repository }) {
         <div className="mt-5 flex flex-wrap items-center gap-2.5 pt-1">
           {localPath ? (
             <Link
-              to={localPath}
+              to={localPath} onClick={explore}
               className="group/btn inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#2563EB] px-4 py-2.5 text-xs font-semibold text-white transition-colors duration-200 hover:bg-[#06BCD4] hover:text-[#08152F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
             >
-              Explore Repository
+              {opening?"Retrieving details…":"Explore Repository"}
               <ArrowUpRight
                 size={15}
                 className="transition-transform duration-200 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5"
@@ -209,6 +239,6 @@ export default function RepositoryCard({ repository }) {
           )}
         </div>
       </div>
-    </article>
+    {error&&<p role="alert" className="mt-2 text-xs text-red-700">{error}</p>}</article>
   );
 }
