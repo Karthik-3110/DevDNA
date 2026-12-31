@@ -53,3 +53,58 @@ test("architecture cache keys are versioned and branch specific", () => {
   assert.match(main, /^architecture:v\d+:/);
   assert.notEqual(main, feature);
 });
+
+test("AST evidence ignores comments, captures re-exports, local HTTP matches, services and line numbers without values",()=>{
+ const result=analyse([
+ ["frontend/App.jsx","// require('./fake')\nfetch('/api/posts?secret=hidden')"],
+ ["backend/server.js","const posts=require('./routes/posts'); app.use('/api',posts)"],
+ ["backend/routes/posts.js","router.get('/posts',list); export {list} from '../services'"],
+ ["backend/services/index.js","import mongoose from 'mongoose';mongoose.connect(process.env.MONGO_URI); const password='hidden'"],
+ ["backend/.env","SECRET=hidden"],
+ ["backend/credentials.json",'{"secret":"hidden"}']
+ ])
+ const http=result.views.system.edges.find(e=>e.relationship.startsWith("HTTP"))
+ assert.equal(http.evidence[0].line,2)
+ assert.equal(http.evidence[0].imported,"backend/routes/posts.js")
+ assert.equal(result.dependencies.find(d=>d.importKind==="re-export").resolvedTarget,"backend/services/index.js")
+ assert.ok(result.views.system.nodes.some(n=>n.label==="MongoDB"))
+ assert.equal(result.environmentNames[0].name,"MONGO_URI")
+ assert.doesNotMatch(JSON.stringify(result),/hidden|fake|credentials.json/)
+})
+test("Python relative and package imports resolve, missing modules remain unlinked",()=>{
+ const result=analyse([["app/main.py","from . import service\nimport app.views\nfrom .missing import nope"],["app/service.py",""],["app/views/__init__.py",""],["requirements.txt","fastapi==1.0"]])
+ assert.deepEqual(result.dependencies.map(d=>d.resolvedTarget),["app/service.py","app/views/__init__.py"])
+ assert.equal(result.unresolvedImports.length,1)
+ assert.ok(result.technologyEvidence.some(e=>e.name==="fastapi"&&e.confidence==="declared"))
+})
+test("changing commit and configuration invalidates analysis",()=>{
+ const key=sha=>architectureCacheKey("org","repo","main",sha)
+ const previous=process.env.SNAPSHOT_MAX_FILES
+ const original=key("abc")
+ try{
+ assert.notEqual(key("def"),original)
+ process.env.SNAPSHOT_MAX_FILES="452"
+ assert.notEqual(key("abc"),original)
+ }finally{if(previous===undefined)delete process.env.SNAPSHOT_MAX_FILES;else process.env.SNAPSHOT_MAX_FILES=previous}
+})
+test("prompt filters redact credential formats and sensitive paths",()=>{
+ const {redact,sensitivePath}=require("../utils/aiSafety")
+ assert.ok(sensitivePath("prod/service-account.json"))
+ assert.doesNotMatch(redact("api_key='hidden'\nmongodb://user:hidden@db\nBearer hidden"),/hidden/)
+})
+
+test("wide and cyclic graph lanes do not overlap in either orientation",async()=>{
+ const {graphLayout}=await import("../../frontend/src/lib/graphLayout.js")
+ const nodes=Array.from({length:60},(_,i)=>({id:String(i),type:i<40?"frontend":"service"}))
+ const edges=[{source:"0",target:"1"},{source:"1",target:"0"},{source:"3",target:"4"}]
+ for(const direction of ["LR","TB"]){
+  const arranged=graphLayout(nodes,edges,{direction,semanticLayers:direction==="TB"})
+  for(const a of arranged)for(const b of arranged)if(a!==b)assert.ok(Math.abs(a.position.x-b.position.x)>=210||Math.abs(a.position.y-b.position.y)>=110)
+ }
+})
+test("architecture UI exposes only the two implemented views",()=>{
+ const source=require("node:fs").readFileSync(require.resolve("../../frontend/src/components/ArchitecturePanel.jsx"),"utf8")
+ assert.match(source,/System Overview/)
+ assert.match(source,/Dependency View/)
+ assert.doesNotMatch(source,/mermaid|requestFlow|dataFlow/i)
+})

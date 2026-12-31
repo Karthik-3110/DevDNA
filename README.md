@@ -248,12 +248,7 @@ The current public deployment is hosted on Render:
 
 **https://devdna-r9c6.onrender.com**
 
-Backend API URLs (the frontend tries them in this order and falls back to the next one when a backend is unreachable or returns a 502/503/504 response):
-
-- Local development: http://localhost:5000 (used automatically when the frontend runs on localhost)
-- Primary: https://devdna-vjy0.onrender.com
-- Fallback (previous backend, kept): https://devdna-1.onrender.com
-- Fallback (old backend, kept): https://devdna.onrender.com
+Use one backend origin in `VITE_API_BASE_URL`. The Render blueprint specifies https://devdna-vjy0.onrender.com. Localhost uses http://localhost:5000. See the [Firebase setup and verification guide](DEV%20DNA%20OPTIMIZATION%20REPORT.md#setup-and-deployment) before deploying either service.
 
 For a new or updated deployment:
 

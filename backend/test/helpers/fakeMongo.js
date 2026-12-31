@@ -116,7 +116,12 @@ function applyUpdate(target, update, isInsert) {
 function projection(fields, doc) {
   if (!fields || !doc) return doc;
   if (typeof fields === "object") {
-    const included = Object.entries(fields).filter(([, value]) => value === 1 || value === true).map(([key]) => key);
+    const slices = Object.entries(fields).filter(([,v])=>Number.isInteger(v?.$slice));
+    if(slices.length){
+      doc={...doc};
+      for(const [key,{$slice:n}] of slices)if(Array.isArray(doc[key]))doc[key]=n>=0?doc[key].slice(0,n):doc[key].slice(n);
+    }
+    const included = Object.entries(fields).filter(([, value]) => value === 1 || value === true || Number.isInteger(value?.$slice)).map(([key]) => key);
     if (included.length) return Object.fromEntries(included.filter((key) => key in doc).map((key) => [key, doc[key]]));
     const excluded = Object.entries(fields).filter(([, value]) => value === 0 || value === false).map(([key]) => key);
     return Object.fromEntries(Object.entries(doc).filter(([key]) => !excluded.includes(key)));
@@ -201,7 +206,7 @@ function install(mock) {
         const before = { ...existing };
         applyUpdate(existing, update, false);
         existing.updatedAt = new Date();
-        return options.new ? existing : before;
+        return options.new || options.returnDocument==="after" ? existing : before;
       }
       if (!options.upsert) return null;
       const inserted = { _id: new mongoose.Types.ObjectId(), createdAt: new Date(), updatedAt: new Date() };
@@ -210,7 +215,7 @@ function install(mock) {
       }
       applyUpdate(inserted, update, true);
       docs().push(inserted);
-      return options.new ? inserted : null;
+      return options.new || options.returnDocument==="after" ? inserted : null;
     }));
 
     mock.method(model, "updateOne", async (filter = {}, update = {}) => {

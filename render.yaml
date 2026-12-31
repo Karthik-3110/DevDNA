@@ -4,7 +4,7 @@ services:
     name: devdna
     runtime: node
     rootDir: backend
-    buildCommand: npm install
+    buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /health
     envVars:
@@ -12,6 +12,16 @@ services:
         value: 22
       - key: CLIENT_ORIGIN
         value: "http://localhost:5173,https://devdna-r9c6.onrender.com"
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: GUEST_PROFILE_SEARCH_LIMIT
+        value: "3"
+      - key: GUEST_COMPARISON_LIMIT
+        value: "1"
       - key: MONGO_URI
         sync: false
       - key: MONGO_HEARTBEAT_FREQUENCY_MS
@@ -74,11 +84,23 @@ services:
   - type: static
     name: devdna-frontend
     rootDir: frontend
-    buildCommand: npm install && npm run build
+    buildCommand: npm ci && npm run build
     staticPublishPath: dist
     envVars:
       - key: NODE_VERSION
         value: 22
+      - key: VITE_FIREBASE_API_KEY
+        sync: false
+      - key: VITE_FIREBASE_AUTH_DOMAIN
+        sync: false
+      - key: VITE_FIREBASE_PROJECT_ID
+        sync: false
+      - key: VITE_FIREBASE_STORAGE_BUCKET
+        sync: false
+      - key: VITE_FIREBASE_MESSAGING_SENDER_ID
+        sync: false
+      - key: VITE_FIREBASE_APP_ID
+        sync: false
       - key: VITE_API_BASE_URL
         value: "https://devdna-vjy0.onrender.com"
     routes:
