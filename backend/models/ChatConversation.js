@@ -8,6 +8,7 @@ const messageSchema = new mongoose.Schema({
 }, { timestamps: true, _id: false });
 
 const chatConversationSchema = new mongoose.Schema({
+  ownerUid: { type:String, required:true, immutable:true },
   conversationId: { type: String, required: true, unique: true, index: true },
   sessionId: { type: String, default: "", index: true },
   owner: { type: String, required: true, index: true },
@@ -17,6 +18,6 @@ const chatConversationSchema = new mongoose.Schema({
   messages: { type: [messageSchema], default: [] },
 }, { timestamps: true });
 
-chatConversationSchema.index({ owner: 1, repository: 1, branch: 1, updatedAt: -1 });
+chatConversationSchema.index({ ownerUid:1, owner: 1, repository: 1, branch: 1, updatedAt: -1 });
 
 module.exports = mongoose.models.ChatConversation || mongoose.model("ChatConversation", chatConversationSchema);
