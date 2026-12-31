@@ -1,4 +1,4 @@
-const { GoogleGenAI } = require("@google/genai");
+
 
 const validKey = (value) => {
   const key = String(value || "").trim();
@@ -7,7 +7,7 @@ const validKey = (value) => {
 
 function getGeminiClient() {
   const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
-  return validKey(apiKey) ? new GoogleGenAI({ apiKey, apiVersion: "v1beta" }) : null;
+  return validKey(apiKey) ? new (require("@google/genai").GoogleGenAI)({ apiKey, apiVersion: "v1beta" }) : null;
 }
 
 function isSensitivePath(filePath = "") {
@@ -15,9 +15,6 @@ function isSensitivePath(filePath = "") {
 }
 
 function buildCompactContext({ owner, repo, branch, analysis, files = [] }) {
-  const readme = files.find((f) => /(^|\/)readme(?:\.|$)/i.test(f.path || "") && !isSensitivePath(f.path));
-  const readmeSnippet = readme ? String(readme.content || "").slice(0, 1500) : "";
-
   const nodes = (analysis?.views?.system?.nodes || []).map((n) => ({
     id: n.id,
     label: n.label,
@@ -39,7 +36,7 @@ function buildCompactContext({ owner, repo, branch, analysis, files = [] }) {
     technologies: (analysis?.technologies || []).slice(0, 20),
     nodes,
     edges,
-    readmeSnippet,
+
   };
 }
 

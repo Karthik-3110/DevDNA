@@ -1,14 +1,15 @@
 const { getCachedDerived, cacheDerived } = require("../../services/githubService");
-const { isManifest, roleForPath } = require("./fileClassifier");
+const { priority } = require("./fileClassifier");
 const { buildArchitecture, ANALYSIS_VERSION } = require("./architectureBuilder");
-const { generateAiArchitecture } = require("./aiArchitectureService");
+
 const { readSnapshotFiles } = require("../../services/repositorySnapshotService");
 
-const MAX_FILES = 150;
+const MAX_FILES = 250;
 const MAX_FILE_SIZE = 180 * 1024;
 
 function architectureCacheKey(owner, repo, branch, commitSha) {
-  return `architecture:v${ANALYSIS_VERSION}:${owner}/${repo}@${branch}:${commitSha}`;
+  const config=[MAX_FILES,MAX_FILE_SIZE,process.env.SNAPSHOT_MAX_FILES,process.env.SNAPSHOT_MAX_FILE_BYTES,process.env.SNAPSHOT_MAX_TOTAL_BYTES].join("-");
+  return `architecture:v${ANALYSIS_VERSION}:${config}:${owner}/${repo}@${branch}:${commitSha}`;
 }
 
 function fileSize(file) {
@@ -24,120 +25,13 @@ function fileSize(file) {
   );
 }
 
-function priority(file) {
-  const role = roleForPath(file.path);
-  const size = fileSize(file);
-
-  return (
-    (isManifest(file.path) ? 100 : 0) +
-    (role !== "Source file" ? 30 : 0) +
-    (/^(src|app|server|backend|frontend|client)\//.test(file.path) ? 10 : 0) -
-    Math.min(size, MAX_FILE_SIZE) / MAX_FILE_SIZE
-  );
+const scans = new Map();
+function scanRepository(owner,repo,branch,knownSnapshot=null){
+ const key=architectureCacheKey(owner,repo,branch,knownSnapshot?.commitSha||"");
+ if(!scans.has(key))scans.set(key,scanOnce(owner,repo,branch,knownSnapshot).finally(()=>scans.delete(key)));
+ return scans.get(key);
 }
-
-async function getLatestCachedArchitecture(owner, repo, branch) {
-  const cleanOwner = String(owner || "").toLowerCase();
-  const cleanRepo = String(repo || "").toLowerCase();
-  const GitHubCache = require("../../models/GitHubCache");
-  const { isDatabaseConnected } = require("../../config/db");
-  if (!isDatabaseConnected()) return null;
-  const entry = await GitHubCache.findOne({
-    resourceType: "architecture",
-    owner: { $regex: new RegExp(`^${cleanOwner}$`, "i") },
-    repository: { $regex: new RegExp(`^${cleanRepo}$`, "i") },
-    branch,
-  }).sort({ updatedAt: -1, createdAt: -1 }).lean();
-  return entry?.payload || null;
-}
-
-function generateMetadataArchitecture(treeItems = []) {
-  const nodes = [];
-  const edges = [];
-  const technologies = new Set();
-  const layers = new Map();
-
-  const paths = treeItems.map((item) => item.path);
-  const hasFrontend = paths.some((p) => /^(frontend|client|src|web|app)/i.test(p));
-  const hasBackend = paths.some((p) => /^(backend|server|api)/i.test(p));
-  const hasPackageJson = paths.some((p) => /package\.json$/i.test(p));
-  const hasDocker = paths.some((p) => /dockerfile|docker-compose/i.test(p));
-
-  if (hasFrontend) {
-    technologies.add("Frontend");
-    nodes.push({
-      id: "node-frontend-root",
-      label: "Frontend Client",
-      type: "frontend",
-      role: "Client UI / Components",
-      confidence: "medium",
-    });
-  }
-
-  if (hasBackend) {
-    technologies.add("Backend");
-    nodes.push({
-      id: "node-backend-root",
-      label: "Backend Service",
-      type: "backend",
-      role: "API / Server",
-      confidence: "medium",
-    });
-  }
-
-  if (hasFrontend && hasBackend) {
-    edges.push({
-      id: "edge-frontend-backend",
-      source: "node-frontend-root",
-      target: "node-backend-root",
-      relationship: "HTTP / API Calls",
-    });
-  }
-
-  if (paths.some((p) => /mongo|db|prisma|postgres|sql|database/i.test(p))) {
-    technologies.add("Database");
-    nodes.push({
-      id: "node-db-root",
-      label: "Database Layer",
-      type: "database",
-      role: "Data Persistence",
-      confidence: "medium",
-    });
-    if (hasBackend) {
-      edges.push({
-        id: "edge-backend-db",
-        source: "node-backend-root",
-        target: "node-db-root",
-        relationship: "Queries & Transactions",
-      });
-    }
-  }
-
-  if (!nodes.length) {
-    nodes.push({
-      id: "node-app-root",
-      label: "Application Core",
-      type: "module",
-      role: "Repository Source",
-      confidence: "medium",
-    });
-  }
-
-  return {
-    summary: "Preliminary architecture inferred from repository tree structure. Deep component analysis is syncing...",
-    technologies: Array.from(technologies),
-    views: {
-      system: { nodes, edges },
-      requestFlow: { nodes, edges },
-      dependency: { nodes, edges },
-      changeImpact: { nodes, edges },
-    },
-    modules: nodes.map((n) => ({ name: n.label, path: n.label, responsibility: n.role })),
-    routes: [],
-  };
-}
-
-async function scanRepository(owner, repo, branch, knownSnapshot = null) {
+async function scanOnce(owner, repo, branch, knownSnapshot = null) {
   const start = Date.now();
   const commitSha = knownSnapshot?.commitSha || "";
 
@@ -164,39 +58,7 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
   );
   console.log(`[Architecture] Snapshot read took ${Date.now() - tRead}ms (files: ${storedFiles.length})`);
 
-  // 3. If exact commit snapshot is not ready yet, return previous cached architecture or metadata preview
-  if (!snapshot) {
-    const previous = await getLatestCachedArchitecture(owner, repo, branch);
-    if (previous) {
-      console.log(`[Architecture] Serving stale cached architecture in ${Date.now() - start}ms while syncing latest commit`);
-      return {
-        ...previous,
-        syncing: true,
-        stale: true,
-        summary: "Displaying cached architecture. Refreshing with latest commit in the background...",
-      };
-    }
-
-    // If no previous architecture was ever cached, quickly generate evidence-based structural overview from Git tree
-    try {
-      const { githubRequest } = require("../../services/githubService");
-      const tree = await githubRequest(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}`, {}, { priority: "interactive" });
-      if (tree?.tree?.length) {
-        const metadataArch = generateMetadataArchitecture(tree.tree);
-        return {
-          ...metadataArch,
-          repository: { owner, repo },
-          branch,
-          analyzedAt: new Date().toISOString(),
-          syncing: true,
-          initial: true,
-          limits: { maxFiles: MAX_FILES, analyzed: tree.tree.length },
-        };
-      }
-    } catch {
-      // Fallback to empty buildArchitecture if tree fetch fails
-    }
-
+  if(!snapshot){
     const analysis = buildArchitecture([]);
 
     return {
@@ -207,7 +69,7 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
       syncing: true,
       summary:
         "Source snapshot is syncing. Architecture will appear when the local snapshot is ready.",
-      truncated: false,
+      partial:true,truncated: true,
       limits: {
         maxFiles: MAX_FILES,
         analyzed: 0,
@@ -223,38 +85,31 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
     snapshot.commitSha
   );
 
-  const cached = await getCachedDerived(resolvedCacheKey);
+  const cached = commitSha===snapshot.commitSha?null:await getCachedDerived(resolvedCacheKey);
   if (cached) {
     console.log(`[Architecture] Cache HIT (after snapshot resolution) in ${Date.now() - start}ms`);
     return { ...cached, commitSha: snapshot.commitSha };
   }
 
   // 5. Select the most useful files for architecture analysis
-  const tBuild = Date.now();
+
   const loaded = storedFiles
     .filter(
       (file) =>
         file &&
         file.content !== undefined &&
-        fileSize(file) <= MAX_FILE_SIZE
+        !require("../aiSafety").sensitivePath(file.path) && fileSize(file) <= MAX_FILE_SIZE
     )
-    .sort((a, b) => priority(b) - priority(a))
+    .sort((a, b) => priority(b.path) - priority(a.path))
     .slice(0, MAX_FILES);
 
   // Build architecture from the selected repository files
   const analysis = buildArchitecture(loaded);
-  const aiInsights = await generateAiArchitecture({
-    owner,
-    repo,
-    branch,
-    analysis,
-    files: loaded,
-  }).catch(() => null);
-  console.log(`[Architecture] Analysis computed in ${Date.now() - tBuild}ms for ${loaded.length} files (AI: ${aiInsights ? "yes" : "no"})`);
-
+  const incomplete=storedFiles.length<(snapshot.files?.length||snapshot.fileCount||0);
+  const partial=Boolean(incomplete||snapshot.truncated||storedFiles.length>loaded.length||analysis.parseFailures.length);
   const result = {
     ...analysis,
-    aiInsights,
+    partial,
     repository: { owner, repo },
     branch,
     // Every analysis is tied to the exact revision it was generated from.
@@ -273,7 +128,7 @@ async function scanRepository(owner, repo, branch, knownSnapshot = null) {
   };
 
   // Store the derived architecture result
-  await cacheDerived(resolvedCacheKey, result, {
+  if(!incomplete)await cacheDerived(resolvedCacheKey, result, {
     resourceType: "architecture",
     owner,
     repository: repo,

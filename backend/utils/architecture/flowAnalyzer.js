@@ -82,7 +82,7 @@ function buildApplicationFlow({
       source: sourceGroup,
       target: targetGroup,
       relationship: "imports",
-      confidence: "high",
+      confidence: "high", verified:true,
       importCount: 0,
       evidence: [],
     };
@@ -90,7 +90,7 @@ function buildApplicationFlow({
     edge.importCount += 1;
 
     edge.evidence.push({
-      importer: importer.path,
+      importer: importer.path,line:dependency.line,
       imported: imported.path,
       specifier: dependency.importSpecifier || "",
       importKind: dependency.importKind || "import",
@@ -156,7 +156,7 @@ function buildApplicationFlow({
         outgoingConnections:
           outgoingCounts.get(group.id) || 0,
 
-        confidence: "high",
+        confidence: "inferred",
 
         evidence:
           "Grouped from analyzed repository files; connections come from resolved source imports.",

@@ -10,7 +10,6 @@ const {
 } = require("./fileClassifier");
 
 const {
-  parseImportRecords,
   resolveImport,
 } = require("./dependencyParser");
 
@@ -21,10 +20,11 @@ const { buildApplicationFlow } = require("./flowAnalyzer");
 
 // Increment this when changing architecture analysis logic.
 // This prevents older cached architecture results from being reused.
-const ANALYSIS_VERSION = 4;
+const ANALYSIS_VERSION = 5;
+const {analyzeSource,pythonTarget,connect}=require("./sourceEvidence")
 
 const cleanId = (value) =>
-  String(value).replace(/[^a-zA-Z0-9_-]/g, "-");
+  String(value).replace(/[^a-zA-Z0-9-]/gu,c=>"_"+c.codePointAt(0).toString(16)+"_");
 
 const unique = (items) => [...new Set(items)];
 
@@ -108,7 +108,7 @@ function stripJsonComments(value) {
 
 // Read configured path aliases from tsconfig/jsconfig.
 function aliasesFromConfig(files) {
-  const aliases = {};
+  const aliases = Object.create(null);
 
   files
     .filter((file) =>
@@ -248,6 +248,12 @@ function detectTechnologyEvidence(
       );
     }
 
+    if (/(^|\/)(requirements\.txt|pyproject\.toml)$/.test(file.path)){
+      for(const name of ["django","flask","fastapi","sqlalchemy","pydantic","pytest"]){
+        const pattern=new RegExp("(?:^|[\\n,\\[])[ \\t]*[\\x22']?"+name+"(?=[\\s=~<>!\\x22'\\[]|$)","im")
+        if(pattern.test(file.content))add(name,"declared-dependency",file.path,name,"declared")
+      }
+    }
     if (path.posix.basename(file.path) === "package.json") {
       packageDependencies(file).forEach((dependency) => {
         const technology =
@@ -268,7 +274,7 @@ function detectTechnologyEvidence(
 
   // Confirm technology usage only when a source file actually imports it.
   externalImportRecords.forEach(({ file, record }) => {
-    const dependency = packageName(record.specifier);
+    const dependency = record.kind==="python"?record.specifier.split(".")[0]:packageName(record.specifier);
 
     const technology =
       PACKAGE_TECHNOLOGIES.get(dependency);
@@ -521,33 +527,34 @@ function buildArchitecture(loadedFiles = []) {
   const allFiles = loadedFiles.filter(
     (file) =>
       file &&
-      typeof file.path === "string" &&
+      typeof file.path === "string" && !require("../aiSafety").sensitivePath(file.path) &&
       file.content !== undefined
   );
 
   // Keep manifests for technology evidence and alias resolution.
   // Exclude them from normal source-file dependency nodes.
   const source = allFiles.filter(
-    (file) => !isManifest(file.path)
+    (file) => !isManifest(file.path) && languageFor(file.path) && !/\.(?:json|html?|css|scss)$/i.test(file.path)
   );
 
   const filePaths = new Set(
     source.map((file) => file.path)
   );
 
-  const aliases = aliasesFromConfig(allFiles);
+  const configs=allFiles.filter(f=>/(^|\/)(tsconfig|jsconfig)\.json$/i.test(f.path)).sort((a,b)=>a.path.length-b.path.length)
+  const byDirectory=new Map()
+  function aliasesFor(file){
+    const dir=path.posix.dirname(file)
+    if(!byDirectory.has(dir))byDirectory.set(dir,aliasesFromConfig(configs.filter(c=>{
+      const root=path.posix.dirname(c.path)
+      return root==="."||file.startsWith(root+"/")
+    })))
+    return byDirectory.get(dir)
+  }
 
   // Extract import statements from actual source files.
-  const importRecords = source.flatMap((file) =>
-    parseImportRecords(
-      file.content || "",
-      file.path
-    ).map((record) => ({
-      file: file.path,
-      record,
-    }))
-  );
-
+  const records=source.map(file=>({file:file.path,analysis:analyzeSource(file.content,file.path)}))
+  const importRecords=records.flatMap(({file,analysis})=>analysis.imports.map(record=>({file,record})))
   const dependencies = [];
   const unresolvedImports = [];
   const externalPackages = [];
@@ -561,7 +568,8 @@ function buildArchitecture(loadedFiles = []) {
 
   // Resolve every import against the analyzed repository file paths.
   importRecords.forEach(({ file, record }) => {
-    const target = resolveImport(
+    const aliases=aliasesFor(file)
+    const target = record.kind==="python"?pythonTarget(record,file,filePaths):resolveImport(
       record.specifier,
       file,
       filePaths,
@@ -586,7 +594,7 @@ function buildArchitecture(loadedFiles = []) {
           importSource: file,
           importSpecifier: record.specifier,
           resolvedTarget: target,
-          importKind: record.kind,
+          importKind: record.kind,line:record.line,
         });
       }
 
@@ -618,7 +626,7 @@ function buildArchitecture(loadedFiles = []) {
         unresolvedImports.push({
           source: file,
           specifier: record.specifier,
-          kind: record.kind,
+          kind: record.kind,line:record.line,
           reason:
             "Import appears to reference a repository file, but no matching analyzed file was found.",
         });
@@ -627,13 +635,13 @@ function buildArchitecture(loadedFiles = []) {
       return;
     }
 
-    const dependency = packageName(record.specifier);
+    const dependency = record.kind==="python"?record.specifier.split(".")[0]:packageName(record.specifier);
 
     // Built-in Node.js modules are not external npm packages.
     if (
-      BUILTIN_MODULES.has(record.specifier) ||
+      record.kind!=="python" && (BUILTIN_MODULES.has(record.specifier) ||
       BUILTIN_MODULES.has(dependency) ||
-      BUILTIN_MODULES.has(`node:${dependency}`)
+      BUILTIN_MODULES.has(`node:${dependency}`))
     ) {
       const key = `${file}|${record.specifier}`;
 
@@ -643,7 +651,7 @@ function buildArchitecture(loadedFiles = []) {
         nodeBuiltins.push({
           source: file,
           module: record.specifier,
-          kind: record.kind,
+          kind: record.kind,line:record.line,
         });
       }
 
@@ -708,6 +716,7 @@ function buildArchitecture(loadedFiles = []) {
     fileById,
   });
 
+  connect(system,records,dependencies)
   const views = {
     system,
     dependency: {
@@ -753,11 +762,13 @@ function buildArchitecture(loadedFiles = []) {
   const sourceImportCount = dependencies.length;
 
   const summary = files.length
-    ? `${files.length} source files analyzed. ${sourceImportCount} resolved internal import relationships were used to build the dependency graph. System View edges represent imports between detected repository areas only.`
+    ? `${files.length} source files analyzed. ${sourceImportCount} resolved internal import relationships were used to build the dependency graph. Groups are inferred from file roles. Imports are resolved statically. Client calls indicate possible runtime connections.`
     : "No source files with readable content were available for architecture analysis.";
 
   return {
     analysisVersion: ANALYSIS_VERSION,
+    parseFailures:records.filter(r=>r.analysis.failed).map(r=>r.file),
+    environmentNames:records.flatMap(r=>[...r.analysis.environment].map(name=>({name,file:r.file}))),
 
     technologies,
     technologyEvidence,

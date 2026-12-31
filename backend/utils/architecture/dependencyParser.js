@@ -302,7 +302,7 @@ function candidatePaths(base) {
   return [...new Set(candidates)];
 }
 
-function resolveAlias(specifier, aliases = {}) {
+function resolveAlias(specifier, aliases = {},filePaths) {
   for (const [alias, configuredTargets] of Object.entries(aliases)) {
     const wildcard = alias.endsWith("/*");
     const prefix = wildcard ? alias.slice(0, -1) : alias;
@@ -324,7 +324,7 @@ function resolveAlias(specifier, aliases = {}) {
     for (const target of targets) {
       const root = String(target || "").replace(/\*$/, "");
       const resolved = normalise(`${root}${suffix}`);
-      if (resolved) return resolved;
+      if (resolved&&candidatePaths(resolved).some(p=>filePaths.has(p))) return resolved;
     }
   }
 
@@ -345,7 +345,7 @@ function resolveImport(specifier, sourcePath, filePaths, aliases = {}) {
   } else if (cleanSpecifier.startsWith("/")) {
     base = normalise(cleanSpecifier);
   } else {
-    base = resolveAlias(cleanSpecifier, aliases);
+    base = resolveAlias(cleanSpecifier, aliases,filePaths);
   }
 
   if (!base) return "";

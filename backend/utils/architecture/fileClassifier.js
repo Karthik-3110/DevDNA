@@ -21,6 +21,7 @@ function isManifest(filePath) {
 function isAnalyzable(file) {
   const base = path.posix.basename(file.path).toLowerCase();
   const extension = extensionOf(file.path);
+  if(/^\.env(?:\.|$)/.test(base))return false;
   const config = /(^|\/)(\.github\/workflows\/|k8s\/|kubernetes\/|terraform\/|\.dockerignore$|\.gitlab-ci\.ya?ml$)/i.test(file.path);
   return !IGNORED_EXTENSIONS.has(extension) && (SOURCE_EXTENSIONS.has(extension) || isManifest(file.path) || config || /^readme(?:\.|$)/.test(base));
 }
@@ -50,4 +51,10 @@ function componentForPath(filePath) {
   return "application";
 }
 
-module.exports = { componentForPath, extensionOf, isAnalyzable, isManifest, languageFor, roleForPath };
+function priority(file){
+ if(isManifest(file)||/(^|\/)(tsconfig|jsconfig)\.json$/.test(file))return 100;
+ if(roleForPath(file)==="Entry point")return 90;
+ if(/^(Routes|Controller|Service|Data model|Configuration)$/.test(roleForPath(file)))return 80;
+ return /\.(?:[cm]?[jt]sx?|py|go|rs|java)$/i.test(file)?60:10
+}
+module.exports = {priority, componentForPath, extensionOf, isAnalyzable, isManifest, languageFor, roleForPath };
