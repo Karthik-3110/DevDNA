@@ -1,34 +1,19 @@
-const LOCAL_API_BASE_URL = "http://localhost:5000";
-// New deployed backend, tried first for deployed builds.
-const DEPLOYED_API_BASE_URL = "https://devdna-vjy0.onrender.com";
-
-// A local UI should always use the local API. This prevents a production URL
-// left in a developer's .env file from silently sending local testing traffic
-// to the deployed backend. The deployed build receives its API URLs from
-// VITE_API_BASE_URL in Render (see render.yaml). Configured URLs are tried in
-// order, followed by the current deployed backend as a safe default.
-const isLocalBrowser =
-  typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
-
-function normalizeBaseUrl(value) {
-  return String(value || "").trim().replace(/\/+$/, "");
+import { identity, sessionSignal, setCredits, snapshot, subscribe } from "./session.js";
+import { safeGetItem, safeSetItem } from "./safeStorage.js";
+const local = typeof window !== "undefined" && ["localhost", "127.0.0.1"].includes(window.location.hostname);
+const configured = import.meta.env?.VITE_API_BASE_URL?.split(",")[0]?.trim().replace(/\/+$/, "");
+const API_BASE_URL = local ? "http://localhost:5000" : configured || "";
+let lastContact = 0;
+export function bootstrap() {
+  if (Date.now() - lastContact < 120000) return;
+  lastContact = Date.now();
+  return fetchApi("/api/bootstrap", { signal: AbortSignal.timeout(12000) })
+    .then((r) => r.json())
+    .then((config) => {
+      const input = document.getElementById("github-username");
+      if (input && config.usernameMaxLength) input.maxLength = config.usernameMaxLength + 1;
+    });
 }
-
-function parseBaseUrls(value) {
-  return String(value || "")
-    .split(",")
-    .map(normalizeBaseUrl)
-    .filter(Boolean);
-}
-
-const configuredApiBaseUrls = parseBaseUrls(import.meta.env?.VITE_API_BASE_URL);
-const API_BASE_URLS = isLocalBrowser
-  ? [LOCAL_API_BASE_URL]
-  : [...new Set([...configuredApiBaseUrls, DEPLOYED_API_BASE_URL])];
-// Primary backend URL, used for direct links (e.g. file downloads) that
-// cannot retry against a fallback.
-const API_BASE_URL = API_BASE_URLS[0];
-
 const ATTEMPT_TIMEOUT_MS = 18_000;
 const COLD_START_DEADLINE_MS = 75_000;
 const RETRY_BASE_MS = 1_000;
@@ -47,12 +32,15 @@ export function isRetryableError(error, callerSignal) {
   if (error.retryable === true) return true;
   if (error.response?.status) return isRetryableResponse({ status: error.response.status });
   if (error.name === "AbortError") return true;
-  return error instanceof TypeError || /network|failed to fetch|load failed|timed out/i.test(String(error.message || ""));
+  return (
+    error instanceof TypeError ||
+    /network|failed to fetch|load failed|timed out/i.test(String(error.message || ""))
+  );
 }
 
 export function computeRetryDelayMs(attempt, remainingMs, random = Math.random) {
   if (remainingMs <= 0) return 0;
-  const base = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * (2 ** Math.max(0, attempt)));
+  const base = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempt));
   const jitter = Math.floor(random() * 500);
   return Math.min(remainingMs, base + jitter);
 }
@@ -79,49 +67,97 @@ function sleepWithAbort(ms, signal) {
   });
 }
 
+const isDashboard = (path) => /^\/api\/users\/[a-z0-9-]+(?:\/repos)?$/i.test(path);
 async function fetchApi(pathname, init = {}) {
-  let lastError;
-  for (let index = 0; index < API_BASE_URLS.length; index += 1) {
-    const isLastBackend = index === API_BASE_URLS.length - 1;
-    try {
-      const response = await fetch(`${API_BASE_URLS[index]}${pathname}`, init);
-      if (!isLastBackend && isRetryableResponse(response)) continue;
-      return response;
-    } catch (error) {
-      // An aborted signal (caller cancellation or the request timeout in
-      // requestApi) cannot be retried against another backend.
-      if (error?.name === "AbortError" || isLastBackend) throw error;
-      lastError = error;
-    }
+  if (pathname !== "/api/bootstrap") {
+    const previous = snapshot().currentUser && sessionSignal();
+    const user = await identity();
+    previous?.throwIfAborted();
+    const scope = sessionSignal();
+    if(pathname.startsWith("/api/repos/")&&!snapshot().isRegistered)throw new Error("Sign in to explore this repository.");
+    const token = await user.getIdToken().catch(()=>{throw new Error("Please sign in again.")});
+    scope.throwIfAborted();
+    init = {
+      ...init,
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.any([scope, init.signal].filter(Boolean)),
+      headers: { ...init.headers, Authorization: "Bearer " + token },
+    };
   }
-  throw lastError || new Error("Request failed");
+  const result = await fetch(API_BASE_URL + pathname, init);
+  lastContact = Date.now();
+  return result;
+}
+const storageKey = ()=> "devdna:public:v3:" + API_BASE_URL+":"+snapshot().currentUser?.uid;
+function persisted() {
+  try {
+    return JSON.parse(safeGetItem(storageKey()) || "[]").filter(
+      (row) => row.freshUntil > Date.now() && isDashboard(row.key),
+    );
+  } catch {
+    return [];
+  }
+}
+function remember(key, payload, duration) {
+  if (!isDashboard(key) || payload.cache?.stale || payload.cache?.status === "syncing") return;
+  try {
+    const rows = [
+      { key, payload, freshUntil: Date.now() + Math.min(duration, 300000) },
+      ...persisted().filter((row) => row.key !== key),
+    ].slice(0, 12);
+    while (rows.length && JSON.stringify(rows).length > 700000) rows.pop();
+    if (rows.length) safeSetItem(storageKey(), JSON.stringify(rows));
+  } catch {}
+}
+let scope = sessionSignal();
+function checkScope() {
+  if (scope === sessionSignal()) return;
+  scope = sessionSignal();
+  for (const map of [responseCache, inFlight])
+    map.clear();
 }
 const responseCache = new Map();
 const inFlight = new Map();
+subscribe(checkScope);
 
 function cacheDuration(pathname) {
   if (/^\/api\/users\/[^/?]+(?:\?|$)/.test(pathname)) return 30_000;
   if (/\/sync(?:\?|$)/.test(pathname)) return 5_000;
   if (/\/branches(?:\?|$)/.test(pathname)) return 30 * 60_000;
-  if (/\/contents|\/architecture/.test(pathname)) return 60 * 60_000;
+  if (/\/architecture/.test(pathname))return 60000;
+  if (/\/contents/.test(pathname)) return 60 * 60_000;
   if (/\/preview/.test(pathname)) return 15 * 60_000;
   return 15 * 60_000;
 }
 function markStale(payload) {
-  if (payload && typeof payload === "object") Object.defineProperty(payload, "__devdnaStale", { value: true, enumerable: false });
+  if (payload && typeof payload === "object")
+    Object.defineProperty(payload, "__devdnaStale", { value: true, enumerable: false });
   return payload;
 }
-function cachePayload(key, payload, duration) { responseCache.set(key, { payload, freshUntil: Date.now() + duration, staleUntil: Date.now() + duration * 4 }); }
+function cachePayload(key, payload, duration) {
+  if (responseCache.size >= 100) responseCache.delete(responseCache.keys().next().value);
+  remember(key, payload, duration);
+  responseCache.set(key, {
+    payload,
+    freshUntil: Date.now() + duration,
+    staleUntil: Date.now() + duration * 4,
+  });
+}
 
 export const repositoryDownloadUrl = (owner, repo, kind, parameters = {}) =>
-  `${API_BASE_URL}/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/download${kind ? `/${kind}` : ""}${queryString(parameters)}`;
+  `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/download${kind ? `/${kind}` : ""}${queryString(parameters)}`;
 
 async function requestApi(pathname, { signal, force = false, onStatus, retryOnColdStart = true } = {}) {
   const key = pathname;
-  const cached = responseCache.get(key);
+  await identity();
+  checkScope();
+  const started = scope;
+  const cached = responseCache.get(key) || (isDashboard(key) && (snapshot().isRegistered||snapshot().credits?.authorizedProfiles?.includes(key.split("/")[3])) && persisted().find((row) => row.key === key));
   if (!force && cached?.freshUntil > Date.now()) return cached.payload;
-  if (!force && !signal && inFlight.has(key)) return inFlight.get(key);
+  if (!force && (!signal || isDashboard(key)) && inFlight.has(key)) return inFlight.get(key);
 
+  if (!force && isDashboard(key)) signal = undefined;
   const deadlineAt = Date.now() + (retryOnColdStart ? COLD_START_DEADLINE_MS : ATTEMPT_TIMEOUT_MS);
 
   const run = async () => {
@@ -132,9 +168,10 @@ async function requestApi(pathname, { signal, force = false, onStatus, retryOnCo
       const attemptTimeoutMs = Math.max(1_000, Math.min(ATTEMPT_TIMEOUT_MS, remainingMs));
       const timeoutController = new AbortController();
       const timeout = globalThis.setTimeout(() => timeoutController.abort(), attemptTimeoutMs);
-      const requestSignal = signal && typeof AbortSignal.any === "function"
-        ? AbortSignal.any([signal, timeoutController.signal])
-        : timeoutController.signal;
+      const requestSignal =
+        signal && typeof AbortSignal.any === "function"
+          ? AbortSignal.any([signal, timeoutController.signal])
+          : timeoutController.signal;
 
       try {
         const response = await fetchApi(pathname, { signal: requestSignal });
@@ -146,10 +183,12 @@ async function requestApi(pathname, { signal, force = false, onStatus, retryOnCo
           error.retryable = isRetryableResponse(response);
           throw error;
         }
-        cachePayload(key, payload, cacheDuration(pathname));
+        started.throwIfAborted();
+        if (!pathname.includes("/preview") && payload && !payload.syncing && response.status!==202 && !payload.cache?.stale && payload.cache?.status!=="syncing") cachePayload(key, payload, cacheDuration(pathname));
         return payload;
       } catch (error) {
         const canRetry =
+          !started.aborted &&
           retryOnColdStart &&
           !signal?.aborted &&
           isRetryableError(error, signal) &&
@@ -169,7 +208,13 @@ async function requestApi(pathname, { signal, force = false, onStatus, retryOnCo
           }
         }
 
-        if (!force && cached?.staleUntil > Date.now() && !signal?.aborted) {
+        if (
+          !started.aborted && isDashboard(key) &&
+          isRetryableError(error, signal) &&
+          !force &&
+          cached?.staleUntil > Date.now() &&
+          !signal?.aborted
+        ) {
           return markStale(cached.payload);
         }
         if (error?.name === "AbortError" && timeoutController.signal.aborted && !signal?.aborted) {
@@ -190,19 +235,29 @@ async function requestApi(pathname, { signal, force = false, onStatus, retryOnCo
 }
 
 function queryString(parameters) {
-  const query = new URLSearchParams(Object.entries(parameters).filter(([, value]) => value !== undefined && value !== null && value !== ""));
+  const query = new URLSearchParams(
+    Object.entries(parameters).filter(([, value]) => value !== undefined && value !== null && value !== ""),
+  );
   return query.size ? `?${query.toString()}` : "";
 }
 
-export function isStaleResponse(value) { return Boolean(value?.__devdnaStale); }
-export function clearGitHubClientCache(prefix = "") { [...responseCache.keys()].filter((key) => key.startsWith(prefix)).forEach((key) => responseCache.delete(key)); }
+export function isStaleResponse(value) {
+  return Boolean(value?.__devdnaStale);
+}
+export function clearGitHubClientCache(prefix = "") {
+  [...responseCache.keys()]
+    .filter((key) => key.startsWith(prefix))
+    .forEach((key) => responseCache.delete(key));
+}
 export function mapProfileToCard(profile) {
   const blogRaw = String(profile?.blog || "").trim();
   const blog = !blogRaw ? "" : /^https?:\/\//i.test(blogRaw) ? blogRaw : `https://${blogRaw}`;
   const socialAccounts = Array.isArray(profile?.socialAccounts)
     ? profile.socialAccounts
         .map((item) => ({
-          provider: String(item?.provider || "link").trim().toLowerCase(),
+          provider: String(item?.provider || "link")
+            .trim()
+            .toLowerCase(),
           url: String(item?.url || "").trim(),
         }))
         .filter((item) => /^https?:\/\//i.test(item.url))
@@ -232,11 +287,25 @@ export function mapProfileToCard(profile) {
     fetchedAt: profile?.cache?.fetchedAt || null,
   };
 }
-export async function fetchProfile(username, options) { const cleanUsername = String(username || "").trim(); if (!cleanUsername) throw new Error("Username is required"); return requestApi(`/api/users/${encodeURIComponent(cleanUsername)}`, options); }
-export async function fetchProfileCard(username, options) { return mapProfileToCard(await fetchProfile(username, options)); }
-export async function fetchRepositories(username, options) { const payload = await requestApi(`/api/users/${encodeURIComponent(String(username || "").trim())}/repos`, options); return Array.isArray(payload?.repositories) ? payload.repositories : []; }
+export async function fetchProfile(username, options) {
+  const cleanUsername = String(username || "").trim();
+  if (!cleanUsername) throw new Error("Username is required");
+  return requestApi(`/api/users/${encodeURIComponent(cleanUsername.toLowerCase())}`, options);
+}
+export async function fetchProfileCard(username, options) {
+  return mapProfileToCard(await fetchProfile(username, options));
+}
+export async function fetchRepositories(username, options) {
+  const payload = await requestApi(
+    `/api/users/${encodeURIComponent(String(username || "").trim())}/repos`,
+    options,
+  );
+  return Array.isArray(payload?.repositories) ? payload.repositories : [];
+}
 export async function fetchRepository(owner, repo, options) {
-  const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, options);
+  const payload = options?.open
+    ? await openRepository(owner, repo)
+    : await requestApi(repoPath(owner, repo), options);
   const sync = payload?.sync || null;
   return {
     ...payload.repository,
@@ -268,6 +337,7 @@ export function fetchRepositorySyncStatus(owner, repo, branch = "") {
 export async function requestRepositorySync(owner, repo, branch = "") {
   const prefix = `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   clearGitHubClientCache(prefix);
+  const start=sessionSignal();
   const response = await fetchApi(`${prefix}/sync${queryString({ branch })}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -283,21 +353,77 @@ export async function requestRepositorySync(owner, repo, branch = "") {
     error.status = response.status;
     throw error;
   }
+  start.throwIfAborted();
   cachePayload(`${prefix}/sync`, payload, 5_000);
   return payload;
 }
-export async function fetchBranches(owner, repo, options) { const payload = await requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`, options); return Array.isArray(payload?.branches) ? payload.branches : []; }
-export function fetchRepositoryActivity(owner, repo, { branch = "", contributor = "", since = "", until = "", page = 1 } = {}, options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/activity${queryString({ branch, contributor, since, until, page })}`, options); }
-export function fetchRepositoryContents(owner, repo, path = "", branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${queryString({ path, branch })}`, options); }
-export function fetchRepositoryArchitecture(owner, repo, branch = "", options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/architecture${queryString({ branch })}`, options); }
-export function fetchComponentPreview(owner, repo, { path, branch = "", exportName = "", component = "", mode = "" } = {}, options) { return requestApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/preview${queryString({ path, branch, export: exportName, component, mode })}`, options); }
-export async function fetchReadmeSummary(owner, repo, { branch = "", commitSha = "", content = "" } = {}, options) {
-  const response = await fetchApi(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme-summary`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ branch, commitSha, content }),
-    ...options,
-  });
+export async function fetchBranches(owner, repo, options) {
+  const payload = await requestApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`,
+    options,
+  );
+  return Array.isArray(payload?.branches) ? payload.branches : [];
+}
+export function fetchRepositoryActivity(
+  owner,
+  repo,
+  { branch = "", contributor = "", since = "", until = "", page = 1 } = {},
+  options,
+) {
+  return requestApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/activity${queryString({ branch, contributor, since, until, page })}`,
+    options,
+  );
+}
+export function fetchRepositoryContents(owner, repo, path = "", branch = "", options) {
+  return requestApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${queryString({ path, branch })}`,
+    options,
+  );
+}
+export async function warmArchitecture(owner,repo,branch,signal){
+ if(!branch||!snapshot().isRegistered)return
+ const path=repoPath(owner,repo)+"/architecture"+queryString({branch})
+ if(inFlight.has(path)||responseCache.get(path)?.freshUntil>Date.now())return
+ const start=sessionSignal()
+ const result=await fetchApi(path+"&cached=1",{signal,priority:"low"})
+ if(result.status===200){
+ const payload=await result.json()
+ if(!start.aborted&&!signal.aborted&&!inFlight.has(path)&&!responseCache.has(path)&&payload.views)cachePayload(path,payload,60000)
+ }
+}
+export function fetchRepositoryArchitecture(owner, repo, branch = "", options) {
+  return requestApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/architecture${queryString({ branch })}`,
+    options,
+  );
+}
+export function fetchComponentPreview(
+  owner,
+  repo,
+  { path, branch = "", exportName = "", component = "", mode = "" } = {},
+  options,
+) {
+  return requestApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/preview${queryString({ path, branch, export: exportName, component, mode })}`,
+    options,
+  );
+}
+export async function fetchReadmeSummary(
+  owner,
+  repo,
+  { branch = "", commitSha = "", content = "" } = {},
+  options,
+) {
+  const response = await fetchApi(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme-summary`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ branch, commitSha, content }),
+      ...options,
+    },
+  );
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     throw new Error(payload?.message || "Failed to generate README summary");
@@ -307,7 +433,7 @@ export async function fetchReadmeSummary(owner, repo, { branch = "", commitSha =
 
 export async function fetchChatStatus(owner, repo, branch, { retry = false } = {}) {
   const response = await fetchApi(
-    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/status${queryString({ branch, retry: retry ? "1" : "" })}`
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/status${queryString({ branch, retry: retry ? "1" : "" })}`,
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to read repository index status");
@@ -316,7 +442,7 @@ export async function fetchChatStatus(owner, repo, branch, { retry = false } = {
 
 export async function fetchChatConversations(owner, repo, branch) {
   const response = await fetchApi(
-    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations${queryString({ branch })}`
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations${queryString({ branch })}`,
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to load conversations");
@@ -325,7 +451,7 @@ export async function fetchChatConversations(owner, repo, branch) {
 
 export async function fetchChatConversation(owner, repo, conversationId) {
   const response = await fetchApi(
-    `/api/repos/chat/${encodeURIComponent(conversationId)}${queryString({ owner, repo })}`
+    `/api/repos/chat/${encodeURIComponent(conversationId)}${queryString({ owner, repo })}`,
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to load conversation");
@@ -339,7 +465,7 @@ export async function renameChatConversation(owner, repo, branch, conversationId
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ branch, title }),
-    }
+    },
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to rename conversation");
@@ -349,7 +475,7 @@ export async function renameChatConversation(owner, repo, branch, conversationId
 export async function deleteChatConversation(owner, repo, branch, conversationId) {
   const response = await fetchApi(
     `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/conversations/${encodeURIComponent(conversationId)}${queryString({ branch })}`,
-    { method: "DELETE" }
+    { method: "DELETE" },
   );
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(payload?.message || "Failed to delete conversation");
@@ -359,22 +485,26 @@ export async function deleteChatConversation(owner, repo, branch, conversationId
 export async function streamChatMessage(
   owner,
   repo,
-  { branch, question, conversationId = "", sessionId = "", context = {} },
-  { onToken, onStatus, onDone, signal } = {}
+  { branch, question, conversationId = "", context = {} },
+  { onToken, onStatus, onDone, signal } = {},
 ) {
   const response = await fetchApi(
     `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/chat/stream`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ branch, question, conversationId, sessionId, context }),
+      body: JSON.stringify({ branch, question, conversationId, context }),
       signal,
-    }
+    },
   );
 
   if (response.status === 202) {
     const payload = await response.json().catch(() => null);
-    return { indexing: true, status: payload?.status || "indexing", message: payload?.message || "Repository source is indexing." };
+    return {
+      indexing: true,
+      status: payload?.status || "indexing",
+      message: payload?.message || "Repository source is indexing.",
+    };
   }
 
   if (!response.ok) {
@@ -382,6 +512,7 @@ export async function streamChatMessage(
     throw new Error(payload?.message || "Unable to answer repository question");
   }
 
+  const authScope = sessionSignal();
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Streaming is not supported in this browser.");
 
@@ -391,6 +522,7 @@ export async function streamChatMessage(
 
   while (true) {
     const { value, done } = await reader.read();
+    authScope.throwIfAborted();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
@@ -421,4 +553,99 @@ export async function streamChatMessage(
   }
 
   return finalMeta || { conversationId, sources: [], actions: [] };
+}
+
+const repoPath = (owner, repo) => "/api/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo);
+async function post(path, body, download = false, signal) {
+  const response = await fetchApi(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: signal||AbortSignal.timeout(75000),
+  });
+  if (download && response.ok) return response;
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data)
+    throw Object.assign(new Error(data?.message || "Please try again."), {
+      code: data?.code,
+      response: { status: response.status, data },
+    });
+  return data;
+}
+export async function refreshCredits() {
+  const prior=snapshot().credits;
+  const start = sessionSignal();
+  const r = await fetchApi("/api/session", { signal: AbortSignal.timeout(20000) });
+  if (r.ok) {
+    const data = await r.json();
+    if (!start.aborted && prior===snapshot().credits && !data.registered) setCredits(data);
+  }
+}
+export async function openRepository(owner, repo) {
+  await identity();
+  checkScope();
+  const path = repoPath(owner, repo),
+    start = scope;
+  const entry = responseCache.get(path);
+  if (entry?.freshUntil > Date.now()) return entry.payload;
+  if (inFlight.has(path)) return inFlight.get(path);
+  const promise = post(path + "/open", {})
+    .then((data) => {
+      start.throwIfAborted();
+
+      cachePayload(path, data, 60000);
+      return data;
+    })
+    .finally(() => {
+      if (inFlight.get(path) === promise) inFlight.delete(path);
+    });
+  inFlight.set(path, promise);
+  return promise;
+}
+async function action(path,body,signal){
+ await identity(true);
+ const session=AbortSignal.any([sessionSignal(),signal].filter(Boolean));
+ for(let i=0;;i++){
+  session.throwIfAborted();
+  try{
+   const result=await post(path,body,false,AbortSignal.any([session,AbortSignal.timeout(24000)]));
+   session.throwIfAborted();
+   if(result.credits)setCredits(result.credits);
+   return result;
+  }catch(e){
+   session.throwIfAborted();
+   if(i>=2||!(isRetryableError(e,session)||e.name==="TimeoutError"||e.code?.endsWith("_PENDING")))throw e;
+   await sleepWithAbort(computeRetryDelayMs(i,3000),session)
+  }
+ }
+}
+export async function searchProfile(username,key,signal){
+ const {profile}=await action("/api/search",{username,key},signal);
+ cachePayload("/api/users/"+username.toLowerCase(),profile,30000);
+ fetchRepositories(username).catch(()=>{});
+ return profile
+}
+export async function compareProfiles(first,second,key,signal){
+ const {profiles}=await action("/api/compare",{first,second,key},signal);
+ return profiles.map(mapProfileToCard)
+}
+async function saveBlob(response, name) {
+  if (!response.ok) throw new Error("Download failed. Please try again.");
+  const blob = await response.blob();
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+export function downloadSource(path, name) {
+  return fetchApi(path)
+    .then((r) => saveBlob(r, name))
+    .catch((e) => {
+      if (e.name !== "AbortError") window.alert(e.message);
+    });
+}
+export async function report(owner, repo, kind, data) {
+  const result = await post(repoPath(owner, repo) + "/report", { kind, data }, true);
+  await saveBlob(result, repo + "-" + kind + ".pdf");
 }
