@@ -695,6 +695,6 @@ export function generateAnalysisPdfReport({
   }
 
   const safeFile = `${repo || "repository"}-analysis-report.pdf`.replace(/[^a-zA-Z0-9._-]/g, "-");
-  doc.save(safeFile);
+  return doc.output("arraybuffer");
   return safeFile;
 }
