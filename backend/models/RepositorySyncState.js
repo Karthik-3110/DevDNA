@@ -21,6 +21,7 @@ const repositorySyncStateSchema = new mongoose.Schema({
   // Last on-open freshness claim. Kept separate from lastCheckedAt so a queued
   // check does not make stale data look fresh before GitHub is contacted.
   lastOpenCheckAt: { type: Date, default: null },
+  lastContentUpdatedAt:{type:Date,default:null},
   lastSyncedAt: { type: Date, default: null },
   lastAttemptedAt: { type: Date, default: null },
   nextSyncAt: { type: Date, default: null, index: true },
