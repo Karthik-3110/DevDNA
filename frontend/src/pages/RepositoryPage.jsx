@@ -24,14 +24,16 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { getPreviewCapability as getPreviewEligibility } from "../lib/previewCapability";
-import FileTree from "../components/FileTree";
+import {useAuth} from "../components/Auth";
+import {featureIntent,prepare} from "../lib/intent";
+import {downloadSource} from "../lib/githubApi";
+const FileTree=lazy(()=>import("../components/FileTree"));
 import SiteLayout from "../components/SiteLayout";
 import { EmptyState, ErrorState, Skeleton } from "../components/UIStates";
 import { safeSessionGetItem, safeSessionSetItem } from "../lib/safeStorage";
 import {
   clearGitHubClientCache,
-  fetchBranches,
+  fetchBranches,warmArchitecture,
   fetchRepository,
   fetchRepositoryActivity,
   fetchRepositoryArchitecture,
@@ -364,8 +366,12 @@ const OVERALL_BADGE_CLASS_STATUS = {
    ========================================================= */
 
 export default function RepositoryPage() {
-  const { owner = "", repo = "" } = useParams();
-
+  const {owner,repo}=useParams();
+  return <RepositoryView key={owner+"/"+repo} owner={owner} repo={repo}/>;
+}
+function RepositoryView({owner,repo}){
+  const {isRegistered,currentUser,prompt}=useAuth();
+  const uid=currentUser?.uid;
   const [repository, setRepository] = useState(null);
   const [branches, setBranches] = useState([]);
   const [branch, setBranch] = useState("");
@@ -382,7 +388,7 @@ export default function RepositoryPage() {
   }, [activeTab, owner, repo]);
 
   const [loading, setLoading] = useState(true);
-  const [loadingMessage, setLoadingMessage] = useState("Loading repository...");
+  const [loadingMessage, setLoadingMessage] = useState("Retrieving repository details…");
   const [error, setError] = useState("");
 
   const [syncInfo, setSyncInfo] = useState(null);
@@ -390,6 +396,19 @@ export default function RepositoryPage() {
   const [pollNonce, setPollNonce] = useState(0);
   const [justUpdatedAt, setJustUpdatedAt] = useState(0);
   const branchRef = useRef("");
+  const speculation=useRef()
+  const stopWarm=()=>{clearTimeout(speculation.current?.timer);speculation.current?.controller.abort()}
+  useEffect(()=>stopWarm,[owner,repo,branch])
+  function warmTab(id){
+    stopWarm()
+    const controller=new AbortController()
+    const timer=setTimeout(()=>{
+     featureIntent(id)
+     if(id==="architecture")prepare(()=>warmArchitecture(owner,repo,branch,controller.signal))
+    },180)
+    speculation.current={controller,timer}
+  }
+
   const repositoryKeyRef = useRef("");
   const lastReloadedCommitRef = useRef("");
   const activeCommitShaRef = useRef("");
@@ -447,6 +466,7 @@ export default function RepositoryPage() {
           );
         }
 
+        if(branchRef.current!==selectedBranch)return [];
         setDirectoryEntries((entries) => ({
           ...entries,
           [path]: result.items,
@@ -495,14 +515,13 @@ export default function RepositoryPage() {
       setReadmeError("");
 
       try {
-        setReadme(
-          await fetchRepositoryContents(
+        const result=await fetchRepositoryContents(
             owner,
             repo,
             candidate.path,
             selectedBranch
-          )
-        );
+          );
+        if(branchRef.current===selectedBranch)setReadme(result);
       } catch (loadError) {
         setReadme(null);
 
@@ -525,11 +544,11 @@ export default function RepositoryPage() {
 
   useEffect(() => {
     let live = true;
-    const controller = new AbortController();
+    const slow=window.setTimeout(()=>{if(live)setLoadingMessage("This is taking a little longer than expected.")},8000);
 
     async function load() {
       setLoading(true);
-      setLoadingMessage("Loading repository...");
+      setLoadingMessage("Retrieving repository details…");
       setError("");
 
       setDirectoryEntries({});
@@ -540,17 +559,11 @@ export default function RepositoryPage() {
       setReadme(null);
 
       try {
-        const onStatus = (status) => {
-          if (live && status?.message) setLoadingMessage(status.message);
-        };
-        const [
-          nextRepository,
-          nextBranches,
-        ] = await Promise.all([
-          fetchRepository(owner, repo, { signal: controller.signal, onStatus }),
-          fetchBranches(owner, repo, { signal: controller.signal }),
-        ]);
 
+        const nextRepository=await fetchRepository(owner,repo,{open:true});
+        if(!live)return;
+        const branchesTask=fetchBranches(owner,repo).catch(()=>[]);
+        const nextBranches=nextRepository.defaultBranch?[]:await branchesTask;
         if (!live) return;
 
         const repositoryKey = `${owner}/${repo}`.toLowerCase();
@@ -567,6 +580,8 @@ export default function RepositoryPage() {
         activeCommitShaRef.current = nextRepository?.activeCommitSHA || "";
         setSyncInfo(nextRepository.sync || null);
         setBranches(nextBranches);
+        branchesTask.then(items=>{if(live)setBranches(items)});
+        setLoading(false);
         setBranch(initialBranch);
         branchRef.current = initialBranch;
 
@@ -574,7 +589,7 @@ export default function RepositoryPage() {
           // Load root directory first, then README; architecture analysis
           // loads on demand when the Architecture tab is opened.
           const rootItems = await loadDirectory("", initialBranch);
-          if (live) {
+          if (live&&branchRef.current===initialBranch) {
             await loadReadme(
               rootItems,
               initialBranch
@@ -601,7 +616,7 @@ export default function RepositoryPage() {
 
     return () => {
       live = false;
-      controller.abort();
+      window.clearTimeout(slow);
     };
   }, [
     owner,
@@ -674,6 +689,7 @@ export default function RepositoryPage() {
       nextBranch
     );
 
+    if(branchRef.current!==nextBranch)return;
     await loadReadme(
       rootItems,
       nextBranch
@@ -724,13 +740,12 @@ export default function RepositoryPage() {
         const commitChanged = Boolean(
           status.syncStatus === "ready" &&
           newActiveCommit &&
-          displayedCommit &&
           newActiveCommit !== displayedCommit &&
           lastReloadedCommitRef.current !== newActiveCommit
         );
         if (commitChanged) lastReloadedCommitRef.current = newActiveCommit;
 
-        if (wasActive) {
+        if (wasActive || commitChanged) {
           // Only reload repository data when commits actually changed or the
           // user explicitly triggered a manual refresh. Unchanged SHA checks
           // finish silently without resetting UI state or showing "Updated just now".
@@ -758,7 +773,7 @@ export default function RepositoryPage() {
         if (probes < 2) scheduleNext(4_000);
       } catch {
         if (cancelled || mySequence !== sequence) return;
-        failures += 1;
+        if(++failures>=4)return;
         scheduleNext(Math.min(30_000, 2_000 * 2 ** failures));
       }
     }
@@ -841,7 +856,9 @@ export default function RepositoryPage() {
      SELECT FILE
      ======================================================= */
 
+  const fileSequence=useRef(0);
   async function selectFile(path) {
+    const sequence=++fileSequence.current;
     setSelectedPath(path);
     setFilesOpen(false);
 
@@ -863,12 +880,14 @@ export default function RepositoryPage() {
         path,
         branch
       );
+      if(sequence!==fileSequence.current||branchRef.current!==branch)return;
       setFileResult(result);
       setFileCache((prev) => ({
         ...prev,
         [cacheKey]: result,
       }));
     } catch (loadError) {
+      if(sequence!==fileSequence.current||branchRef.current!==branch)return;
       setFileResult(null);
 
       setFileError(
@@ -878,7 +897,7 @@ export default function RepositoryPage() {
         )
       );
     } finally {
-      setFileLoading(false);
+      if(sequence===fileSequence.current)setFileLoading(false);
     }
   }
 
@@ -932,7 +951,7 @@ export default function RepositoryPage() {
 
             <Enter className="mt-5">
               <ErrorState
-                title="Repository unavailable"
+                title="Repository unavailable" onRetry={()=>setRetryOpen(v=>v+1)}
                 message={
                   error ||
                   "Repository not found."
@@ -1092,7 +1111,7 @@ export default function RepositoryPage() {
                       <ExternalLink size={15} className="transition-transform duration-200 group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
                     </a>
                     <a
-                      href={repositoryDownloadUrl(owner, repo, "", { branch })}
+                      href="#" onClick={e=>{e.preventDefault();downloadSource(repositoryDownloadUrl(owner,repo,"",{branch}),repo+".zip")}}
                       className="group inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-[#dbe9f8] bg-white px-3.5 py-2.5 text-sm font-semibold text-[#08152F] transition-all duration-300 hover:-translate-y-0.5 hover:border-[#2563EB] hover:bg-[#F5FAFF] hover:text-[#2563EB] hover:shadow-md active:scale-95 sm:flex-none sm:px-4"
                     >
                       <Download size={15} className="transition-transform duration-200 group-hover:translate-y-0.5" /> Download repository
@@ -1162,9 +1181,8 @@ export default function RepositoryPage() {
                   <button
                     key={id}
                     type="button"
-                    onClick={() =>
-                      setActiveTab(id)
-                    }
+                    onMouseEnter={()=>warmTab(id)} onFocus={()=>warmTab(id)} onMouseLeave={stopWarm} onBlur={stopWarm} onPointerDown={stopWarm}
+                    onClick={()=>id==="chat"&&!isRegistered?prompt("chat",()=>setActiveTab(id)):setActiveTab(id)}
                     className={`group relative inline-flex shrink-0 items-center gap-2 px-4 py-3.5 text-sm font-semibold transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${active
                         ? "text-[#08152F]"
                         : "text-slate-500 hover:text-[#2563EB]"
@@ -1198,7 +1216,7 @@ export default function RepositoryPage() {
 
           <Enter key={activeTab}>
             {activeTab === "overview" && (
-              <Overview
+              <Overview key={uid}
                 owner={owner}
                 repo={repo}
                 branch={branch}
@@ -1237,7 +1255,7 @@ export default function RepositoryPage() {
 
             {activeTab === "architecture" && (
               <Suspense fallback={<FeatureFallback className="min-h-[520px]" />}>
-                <ArchitecturePanel
+                <ArchitecturePanel key={[uid,owner,repo,branch,repository?.activeCommitSHA].join(":")}
                   owner={owner}
                   repo={repo}
                   branch={branch}
@@ -1281,9 +1299,9 @@ export default function RepositoryPage() {
               </Suspense>
             )}
 
-            {activeTab === "chat" && (
+            {activeTab === "chat" && isRegistered && (
               <Suspense fallback={<FeatureFallback className="min-h-[420px]" />}>
-                <ChatPanel
+                <ChatPanel key={uid+branch}
                   owner={owner}
                   repo={repo}
                   branch={branch}
@@ -1414,14 +1432,14 @@ function Overview({
           </div>
 
           <Suspense fallback={<FeatureFallback className="h-48" />}>
-            <ReadmeViewer
+            <ReadmeViewer key={branch}
               result={readme}
               loading={loading}
               error={error}
               owner={owner}
               repo={repo}
               branch={branch}
-              commitSha={repository?.commitSha || repository?.default_branch || branch}
+              commitSha={repository?.activeCommitSHA || branch}
             />
           </Suspense>
         </section>
@@ -1463,37 +1481,27 @@ function CodeSection(props) {
     return ["code", "preview", "split"].includes(saved) ? saved : "code";
   });
 
-  const preview = getPreviewEligibility(fileResult);
+  const {isRegistered,prompt}=useAuth();
+  const [capability,setCapability]=useState(null);
+  useEffect(()=>{
+    let live=true;
+    if(/\.[cm]?[jt]sx?$/i.test(fileResult?.file?.path||fileResult?.path||""))import("../lib/previewCapability").then(m=>{if(live)setCapability({fileResult,...m.getPreviewCapability(fileResult)})});
+    return ()=>{live=false}
+  },[fileResult]);
+  const preview=capability?.fileResult===fileResult&&capability?capability:{supported:false};
 
   useEffect(() => {
-    if (!preview.supported && viewMode !== "code") {
+    if ((!isRegistered||capability?.fileResult===fileResult&&!preview.supported) && viewMode !== "code") {
       setViewMode("code");
     }
-  }, [preview.supported, viewMode]);
+  }, [preview.supported,viewMode,isRegistered,capability,fileResult]);
 
   useEffect(() => {
     safeSessionSetItem(storageKey, viewMode);
   }, [storageKey, viewMode]);
 
-  useEffect(() => {
-    if (import.meta.env.DEV && fileResult) {
-      console.info("Preview candidacy", {
-        file: fileResult.file?.path,
-        classification: preview.classification,
-        label: preview.label,
-        reactDetected: preview.reactDetected,
-        exports: preview.exports?.map((item) => item.name),
-        selectedExport: preview.exportName || "default",
-        exportType: preview.exportType,
-        mode: preview.mode,
-        previewSupported: preview.supported,
-        reason: preview.reason || "Frontend UI candidate",
-        imports: preview.imports?.length || 0,
-      });
-    }
-  }, [fileResult, preview]);
-
   function changeViewMode(mode) {
+    if(mode!=="code"&&!isRegistered)return prompt("preview",()=>setViewMode(mode));
     setViewMode(mode);
   }
 
@@ -1505,7 +1513,7 @@ function CodeSection(props) {
     : null;
 
   const showCode = viewMode === "code" || viewMode === "split";
-  const showPreview = preview.supported && (viewMode === "preview" || viewMode === "split");
+  const showPreview = isRegistered && preview.supported && (viewMode === "preview" || viewMode === "split");
 
   return (
     <section className="mt-6 min-w-0">
@@ -1575,7 +1583,7 @@ function CodeSection(props) {
               <>
                 <button
                   type="button"
-                  onClick={() => changeViewMode("preview")}
+                  onMouseEnter={()=>isRegistered&&featureIntent("preview")} onClick={() => changeViewMode("preview")}
                   aria-pressed={viewMode === "preview"}
                   className={`rounded-lg px-3 py-1.5 text-sm font-bold transition-all duration-200 active:scale-95 ${viewMode === "preview" ? "bg-blue-700 text-white shadow-md" : "text-slate-600 hover:bg-slate-100"}`}
                 >
@@ -1596,7 +1604,7 @@ function CodeSection(props) {
 
           {downloadFileUrl && (
             <a
-              href={downloadFileUrl}
+              href="#" onClick={e=>{e.preventDefault();downloadSource(downloadFileUrl,selectedPath.split("/").pop())}}
               className="group inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-bold text-slate-600 transition-all duration-200 hover:bg-blue-50 hover:text-blue-700 active:scale-95"
             >
               <Download size={15} className="transition-transform duration-200 group-hover:translate-y-0.5" /> Download
@@ -1622,7 +1630,7 @@ function CodeSection(props) {
 
           {/* Scroll the tree only; keep the explorer header fixed. */}
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-[#161b22] p-2 [scrollbar-color:#475569_#161b22] [scrollbar-width:thin]">
-            <FileTree
+            <Suspense fallback={<FeatureFallback/>}><FileTree
               items={directoryEntries[""] || []}
               loading={loadingPaths.has("")}
               error={treeError}
@@ -1633,11 +1641,11 @@ function CodeSection(props) {
               onToggleFolder={toggleFolder}
               onSelectFile={selectFile}
               onDownloadFolder={(path) => {
-                window.location.assign(
-                  repositoryDownloadUrl(owner, repo, "folder", { path, branch })
+                downloadSource(
+                  repositoryDownloadUrl(owner, repo, "folder", { path, branch }),path.split("/").pop()+".zip"
                 );
               }}
-            />
+            /></Suspense>
           </div>
         </aside>
 
@@ -1734,7 +1742,7 @@ function ActivityPanel({ owner, repo, repository, branch, branches }) {
   const [filters, setFilters] = useState(() => ({ branch: branch || "", contributor: "", since: inputDate(364), until: inputDate(), page: 1 }));
   const [activity, setActivity] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [loadingMessage, setLoadingMessage] = useState("Loading repository...");
+  const [loadingMessage, setLoadingMessage] = useState("Retrieving repository details…");
   const [error, setError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [expanded, setExpanded] = useState(new Set());

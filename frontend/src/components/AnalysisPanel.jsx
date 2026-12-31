@@ -23,7 +23,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { fetchRepositoryArchitecture } from "../lib/githubApi";
-import { generateAnalysisPdfReport } from "../lib/analysisPdfReport";
+import {report} from "../lib/githubApi";
+import {useAuth} from "./Auth";
 
 /* =========================================================================
    ANALYSIS HELPERS — extract evidence-based signals strictly from repo data
@@ -151,6 +152,7 @@ export default function AnalysisPanel({
 }) {
   const [architecture, setArchitecture] = useState(null);
   const [archLoading, setArchLoading] = useState(true);
+  const {isRegistered,prompt}=useAuth();
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportError, setExportError] = useState("");
 
@@ -363,12 +365,12 @@ export default function AnalysisPanel({
   }, [architecture, rootEntries, readmeContent]);
 
   const handleDownloadPdf = async () => {
+    if(!isRegistered)return prompt("report");
     if (exportingPdf) return;
     setExportError("");
     setExportingPdf(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      generateAnalysisPdfReport({
+      await report(owner,repo,"analysis",{
         owner,
         repo,
         branch,

@@ -19,8 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
+import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-async-light";
+import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import {
   deleteChatConversation,
   fetchChatConversation,
@@ -29,7 +29,13 @@ import {
   renameChatConversation,
   streamChatMessage,
 } from "../lib/githubApi";
-import { safeGetItem, safeRemoveItem, safeSetItem } from "../lib/safeStorage";
+import {sessionSignal} from "../lib/session";
+const selections=new WeakMap();
+function currentSelections(){
+ const session=sessionSignal();
+ if(!selections.has(session))selections.set(session,new Map());
+ return selections.get(session);
+}
 
 const STARTER_PROMPTS = [
   "How does this repository work end-to-end?",
@@ -38,20 +44,7 @@ const STARTER_PROMPTS = [
   "How do I set up and run this project locally?",
 ];
 
-function getSessionId() {
-  const key = "devdna:chat:session";
-  let id = safeGetItem(key);
-  if (!id) {
-    id = crypto.randomUUID?.() || `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    if (!safeSetItem(key, id)) return "";
-  }
-  return id;
-}
-
-function activeStorageKey(owner, repo, branch) {
-  return `devdna:chat:active:${owner}/${repo}:${branch}`;
-}
-
+import {useAuth} from "./Auth";
 /* =========================================================================
    MARKDOWN & SYNTAX-HIGHLIGHTED CODE BLOCK RENDERER
    ========================================================================= */
@@ -227,7 +220,10 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
 
   const scrollRef = useRef(null);
   const abortRef = useRef(null);
-  const sessionId = useMemo(() => getSessionId(), []);
+  const {currentUser}=useAuth();
+  const selected=currentSelections();
+  const sequence=useRef(0);
+  const activeKey=["devdna","chat",currentUser.uid,owner,repo,branch].join(":");
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -276,18 +272,20 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
   // Load conversation list & restore active conversation for this repo+branch
   const loadConversations = useCallback(async () => {
     if (!owner || !repo || !branch) return;
+    const turn=++sequence.current;
     setHistoryLoading(true);
     try {
       const list = await fetchChatConversations(owner, repo, branch);
+      if(turn!==sequence.current)return;
       setConversations(list);
 
-      const savedId = safeGetItem(activeStorageKey(owner, repo, branch)) || "";
+      const savedId = selected.get(activeKey) || "";
 
       if (savedId && list.some((c) => c.conversationId === savedId)) {
         setActiveId(savedId);
         setMessagesLoading(true);
         const convo = await fetchChatConversation(owner, repo, savedId);
-        setMessages(convo.messages || []);
+        if(turn===sequence.current)setMessages(convo.messages || []);
       } else {
         setActiveId("");
         setMessages([]);
@@ -311,12 +309,15 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
   const selectConversation = async (conversationId) => {
     if (!conversationId || conversationId === activeId) return;
     setError("");
+    const turn=++sequence.current;
+    abortRef.current?.abort();
+    setMessages([]);
     setActiveId(conversationId);
-    safeSetItem(activeStorageKey(owner, repo, branch), conversationId);
+    selected.set(activeKey, conversationId);
     setMessagesLoading(true);
     try {
       const convo = await fetchChatConversation(owner, repo, conversationId);
-      setMessages(convo.messages || []);
+      if(turn===sequence.current)setMessages(convo.messages || []);
     } catch (err) {
       setError(err?.message || "Unable to load conversation.");
     } finally {
@@ -325,12 +326,14 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
   };
 
   const handleNewChat = () => {
+    sequence.current++;
+    setMessagesLoading(false);
     abortRef.current?.abort();
     setStreaming(false);
     setError("");
     setActiveId("");
     setMessages([]);
-    safeRemoveItem(activeStorageKey(owner, repo, branch));
+    selected.delete(activeKey);
   };
 
   const handleRenameSubmit = async (conversationId) => {
@@ -390,7 +393,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
           branch,
           question,
           conversationId: activeId,
-          sessionId,
+
         },
         {
           signal: controller.signal,
@@ -442,7 +445,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
 
       if (result?.conversationId) {
         setActiveId(result.conversationId);
-        safeSetItem(activeStorageKey(owner, repo, branch), result.conversationId);
+        selected.set(activeKey, result.conversationId);
         // Refresh sidebar list so new auto-titled conversation appears immediately
         const list = await fetchChatConversations(owner, repo, branch).catch(() => null);
         if (list) setConversations(list);
@@ -517,7 +520,7 @@ export default function ChatPanel({ owner, repo, branch, onViewCode }) {
               {historyLoading ? (
                 <div className="flex items-center justify-center py-8 text-xs text-slate-400">
                   <Loader2 size={16} className="mr-2 animate-spin" />
-                  Loading history...
+                  Loading your conversations…
                 </div>
               ) : filteredConversations.length === 0 ? (
                 <p className="px-3 py-6 text-center text-xs text-slate-400">

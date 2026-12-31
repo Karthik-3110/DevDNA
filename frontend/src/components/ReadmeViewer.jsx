@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import {useAuth} from "./Auth";
 import { fetchReadmeSummary } from "../lib/githubApi";
 import { EmptyState, Skeleton } from "./UIStates";
 
@@ -530,7 +531,9 @@ export default function ReadmeViewer({
     );
   }, []);
 
+  const {isRegistered,prompt}=useAuth();
   const handleOpenSummary = useCallback(async () => {
+    if(!isRegistered)return prompt("summary");
     window.clearTimeout(closeTimerRef.current);
     setModalOpen(true);
     setCopied(false);
@@ -577,7 +580,7 @@ export default function ReadmeViewer({
     } finally {
       if (requestId === requestIdRef.current) setSummaryLoading(false);
     }
-  }, [owner, repo, branch, commitSha, cacheKey, result?.content]);
+  }, [owner, repo, branch, commitSha, cacheKey, result?.content,isRegistered,prompt]);
 
   const handleCopy = async () => {
     if (!summary) return;
