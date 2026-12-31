@@ -10,11 +10,19 @@
     "test:coverage": "node --test --experimental-test-coverage test/*.test.js"
   },
   "dependencies": {
+    "@babel/parser": "^7.29.21",
     "@google/genai": "^3.6.1",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
     "esbuild": "^0.25.0",
     "express": "^4.21.2",
-    "mongoose": "^8.19.1"
+    "express-rate-limit": "^8.7.6",
+    "firebase-admin": "^14.7.0",
+    "jspdf": "^4.2.1",
+    "mongoose": "^9.14.2"
+  },
+  "overrides": {
+    "qs": "6.17.2"
   }
 }
